@@ -1,0 +1,6 @@
+aiohttp>=3.10.0
+yt-dlp>=2024.10.0
+imageio-ffmpeg>=0.5.1
+libtorrent>=2.0.11
+pytest>=8.0.0
+pytest-asyncio>=0.24.0

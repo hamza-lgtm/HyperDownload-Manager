@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E68E8"/>
+      <stop offset="55%" stop-color="#133888"/>
+      <stop offset="100%" stop-color="#0B1536"/>
+    </linearGradient>
+    <linearGradient id="trayGrad" x1="128" y1="396" x2="384" y2="396" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="70%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#bgGrad)" stroke="#60B9FF" stroke-opacity="0.45" stroke-width="8"/>
+  <!-- Multi-connection top segments -->
+  <rect x="218" y="96" width="20" height="42" rx="10" fill="#7DD3FC"/>
+  <rect x="246" y="76" width="20" height="62" rx="10" fill="#FFFFFF"/>
+  <rect x="274" y="96" width="20" height="42" rx="10" fill="#7DD3FC"/>
+  <!-- Speed chevron -->
+  <path d="M162 190L256 252L350 190" stroke="#38BDF8" stroke-opacity="0.85" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Main download arrow -->
+  <rect x="218" y="150" width="76" height="122" rx="12" fill="#FFFFFF"/>
+  <path d="M140 248H372L256 352L140 248Z" fill="#FFFFFF"/>
+  <!-- Segmented progress bar tray -->
+  <rect x="126" y="380" width="260" height="34" rx="17" fill="url(#trayGrad)"/>
+</svg>

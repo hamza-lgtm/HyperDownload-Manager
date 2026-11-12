@@ -1,0 +1,49 @@
+# Node dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Build outputs & bundled binaries
+dist/
+dist-electron/
+release/
+backend_engine/
+backend_engine_build/
+backend_engine_dist/
+
+# Binaries & analysis files
+*.exe
+*.dll
+*.lnk
+docs/
+
+
+# Python cache and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+
+# Pytest / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local databases and temporary download staging
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.parts/
+downloads/
+temp/
+
+# OS-specific
+Thumbs.db
+Desktop.ini
+.DS_Store
+

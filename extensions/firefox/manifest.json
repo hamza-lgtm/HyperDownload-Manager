@@ -1,0 +1,62 @@
+{
+  "manifest_version": 2,
+  "name": "HyperDownload Manager Integration (Firefox)",
+  "version": "1.1.0",
+  "description": "Intercepts downloads, detects embedded video players and streams, and injects the 'Download this video' panel for HyperDownload Manager in Mozilla Firefox.",
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "hyperdownload@idmclone.local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "activeTab",
+    "tabs",
+    "storage",
+    "nativeMessaging",
+    "webRequest",
+    "webNavigation",
+    "cookies",
+    "http://127.0.0.1:17650/*",
+    "<all_urls>"
+  ],
+  "browser_action": {
+    "default_popup": "popup.html",
+    "default_title": "HyperDownload Manager",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png"
+    }
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*/*"],
+      "js": ["document.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    "document.js",
+    "icon16.png",
+    "icon48.png",
+    "icon128.png"
+  ]
+}
