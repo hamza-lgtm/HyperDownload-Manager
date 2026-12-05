@@ -262,9 +262,12 @@ def create_app(
     async def register_browser_hosts(req: web.Request) -> web.Response:
         body: dict[str, Any] = await req.json() if req.can_read_body else {}
         chrome_ext_id = str(body.get("chrome_extension_id") or "").strip()
+        brave_ext_id = str(body.get("brave_extension_id") or "").strip()
         kwargs: dict[str, str] = {}
         if chrome_ext_id:
             kwargs["chrome_ext_id"] = chrome_ext_id
+        if brave_ext_id:
+            kwargs["brave_ext_id"] = brave_ext_id
         status = orchestrator.browser_manager.register_native_hosts(**kwargs)
         return web.json_response({"ok": True, "browser": status})
 

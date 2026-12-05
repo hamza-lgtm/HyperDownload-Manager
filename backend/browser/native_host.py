@@ -1,4 +1,4 @@
-"""Native Messaging Host bridge for Chrome, Edge, and Firefox WebExtensions.
+"""Native Messaging Host bridge for Chrome, Edge, Brave, and Firefox WebExtensions.
 
 Follows the Chromium/WebExtensions Native Messaging protocol:
 - 4-byte native-endian unsigned int length prefix followed by UTF-8 JSON payload.

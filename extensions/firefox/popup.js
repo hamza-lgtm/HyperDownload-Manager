@@ -1,3 +1,5 @@
+const IS_FIREFOX = typeof browser !== "undefined";
+const EXT = IS_FIREFOX ? browser : chrome;
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:17650";
 
 const statusBadge = document.getElementById("statusBadge");
@@ -15,13 +17,28 @@ let activeTab = null;
 let activeHostname = "";
 let excludedDomains = [];
 
+function sendRuntimeMessage(msg) {
+  if (IS_FIREFOX && browser.runtime && browser.runtime.sendMessage) {
+    return browser.runtime.sendMessage(msg).catch(() => null);
+  }
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(msg, (res) => {
+        if (chrome.runtime.lastError) {
+          resolve(null);
+        } else {
+          resolve(res);
+        }
+      });
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
 async function checkBackendHealth(baseUrl) {
   try {
-    const pingReply = await new Promise((resolve) => {
-      chrome.runtime.sendMessage({ type: "HDM_PING" }, (res) => {
-        resolve(res);
-      });
-    });
+    const pingReply = await sendRuntimeMessage({ type: "HDM_PING" });
     if (pingReply && pingReply.ok) {
       statusBadge.textContent = "Engine Online";
       statusBadge.classList.add("online");
@@ -43,17 +60,26 @@ async function checkBackendHealth(baseUrl) {
 }
 
 function renderExcludedTags() {
-  excludedDomainsContainer.innerHTML = "";
+  excludedDomainsContainer.textContent = "";
   for (const dom of excludedDomains) {
     const tag = document.createElement("span");
     tag.className = "tag";
-    tag.innerHTML = `<span>${dom}</span><button title="Remove exclusion">×</button>`;
-    tag.querySelector("button").addEventListener("click", async () => {
+
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = dom;
+
+    const removeBtn = document.createElement("button");
+    removeBtn.title = "Remove exclusion";
+    removeBtn.textContent = "×";
+    removeBtn.addEventListener("click", async () => {
       excludedDomains = excludedDomains.filter((d) => d !== dom);
       excludeCurrentDomainEl.checked = isHostExcluded(activeHostname);
       await saveSettings();
       renderExcludedTags();
     });
+
+    tag.appendChild(labelSpan);
+    tag.appendChild(removeBtn);
     excludedDomainsContainer.appendChild(tag);
   }
 }
@@ -65,16 +91,16 @@ function isHostExcluded(host) {
 }
 
 async function saveSettings() {
-  await chrome.storage.local.set({
+  await EXT.storage.local.set({
     showFloatingPanel: showFloatingPanelEl.checked,
     interceptDownloads: interceptDownloadsEl.checked,
     excludedDomains
   });
-  chrome.runtime.sendMessage({ type: "HDM_SYNC_CONFIG" });
+  await sendRuntimeMessage({ type: "HDM_SYNC_CONFIG" });
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tabs = await EXT.tabs.query({ active: true, currentWindow: true });
   activeTab = tabs && tabs[0] ? tabs[0] : null;
   if (activeTab && activeTab.url && activeTab.url.startsWith("http")) {
     try {
@@ -85,7 +111,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     excludeCurrentDomainEl.disabled = true;
   }
 
-  const cfg = await chrome.storage.local.get({
+  const cfg = await EXT.storage.local.get({
     backendUrl: DEFAULT_BACKEND_URL,
     showFloatingPanel: true,
     interceptDownloads: true,
@@ -102,40 +128,42 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Load detected streams for current tab
   if (activeTab && activeTab.id) {
-    chrome.runtime.sendMessage(
-      { type: "HDM_GET_TAB_STREAMS", tabId: activeTab.id },
-      (reply) => {
-        if (reply && Array.isArray(reply.streams) && reply.streams.length > 0) {
-          streamsCard.style.display = "block";
-          streamList.innerHTML = "";
-          for (const s of reply.streams) {
-            const row = document.createElement("div");
-            row.className = "stream-item";
-            row.innerHTML = `
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px;">
-                [${(s.ext || "MP4").toUpperCase()}] ${s.label || s.url}
-              </span>
-              <button>Download</button>
-            `;
-            row.querySelector("button").addEventListener("click", () => {
-              chrome.runtime.sendMessage(
-                {
-                  type: "HDM_DOWNLOAD",
-                  url: s.url,
-                  referrer: activeTab.url || "",
-                  is_media: s.ext === "m3u8" || s.ext === "mpd"
-                },
-                (res) => {
-                  feedbackMsg.textContent =
-                    res && res.ok ? "Stream sent to HDM!" : "Failed to contact HDM.";
-                }
-              );
-            });
-            streamList.appendChild(row);
-          }
-        }
+    const reply = await sendRuntimeMessage({
+      type: "HDM_GET_TAB_STREAMS",
+      tabId: activeTab.id
+    });
+    if (reply && Array.isArray(reply.streams) && reply.streams.length > 0) {
+      streamsCard.style.display = "block";
+      streamList.textContent = "";
+      for (const s of reply.streams) {
+        const row = document.createElement("div");
+        row.className = "stream-item";
+
+        const labelSpan = document.createElement("span");
+        labelSpan.style.overflow = "hidden";
+        labelSpan.style.textOverflow = "ellipsis";
+        labelSpan.style.whiteSpace = "nowrap";
+        labelSpan.style.maxWidth = "210px";
+        labelSpan.textContent = `[${(s.ext || "MP4").toUpperCase()}] ${s.label || s.url}`;
+
+        const dlBtn = document.createElement("button");
+        dlBtn.textContent = "Download";
+        dlBtn.addEventListener("click", async () => {
+          const res = await sendRuntimeMessage({
+            type: "HDM_DOWNLOAD",
+            url: s.url,
+            referrer: activeTab.url || "",
+            is_media: s.ext === "m3u8" || s.ext === "mpd"
+          });
+          feedbackMsg.textContent =
+            res && res.ok ? "Stream sent to HDM!" : "Failed to contact HDM.";
+        });
+
+        row.appendChild(labelSpan);
+        row.appendChild(dlBtn);
+        streamList.appendChild(row);
       }
-    );
+    }
   }
 });
 
@@ -168,21 +196,17 @@ excludeCurrentDomainEl.addEventListener("change", async () => {
   renderExcludedTags();
 });
 
-downloadPageMediaBtn.addEventListener("click", () => {
+downloadPageMediaBtn.addEventListener("click", async () => {
   if (!activeTab || !activeTab.url) return;
   feedbackMsg.textContent = "Sending to HyperDownload Manager...";
-  chrome.runtime.sendMessage(
-    {
-      type: "HDM_DOWNLOAD",
-      url: activeTab.url,
-      filename: `${(activeTab.title || "video").replace(/[<>:"/\\|?*]/g, "_")}.mp4`,
-      referrer: activeTab.url,
-      is_media: true,
-      format_id: "best"
-    },
-    (res) => {
-      feedbackMsg.textContent =
-        res && res.ok ? "Added to HyperDownload Manager ✓" : "Error: Is HDM running?";
-    }
-  );
+  const res = await sendRuntimeMessage({
+    type: "HDM_DOWNLOAD",
+    url: activeTab.url,
+    filename: `${(activeTab.title || "video").replace(/[<>:"/\\|?*]/g, "_")}.mp4`,
+    referrer: activeTab.url,
+    is_media: true,
+    format_id: "best"
+  });
+  feedbackMsg.textContent =
+    res && res.ok ? "Added to HyperDownload Manager ✓" : "Error: Is HDM running?";
 });

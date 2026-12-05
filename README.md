@@ -41,9 +41,9 @@ Pre-built standalone Windows installers are available on the **[Releases](../../
 - **Queue Management & Scheduling**:
   - Configurable download queues with concurrency limits, sequential scheduling, and bandwidth throttling.
   - Built-in scheduler supporting one-off and recurring download schedules.
-- **Browser Integration (Chrome, Edge, Firefox)**:
-  - Ready-to-load browser extension (`extensions/chrome` and `extensions/firefox`) for automatic download interception, right-click context menus, and video download panels.
-  - Integrated Native Messaging host (`com.hyperdownload.app`) with one-click setup.
+- **Browser Integration (Chrome, Edge, Brave, Firefox)**:
+  - Ready-to-load browser extensions (`extensions/chrome`, `extensions/brave`, and `extensions/firefox`) for automatic download interception, right-click context menus, magnet link handoff, and floating video download panels.
+  - Integrated Native Messaging host (`com.hyperdownload.manager`) with one-click setup.
 - **Automatic File Organization**:
   - Categorizes downloads into Videos, Music, Documents, Archives, Programs, Images, and Other, routing completed files into dedicated folders.
 
@@ -107,7 +107,8 @@ downloader/
 │       ├── network.py              # URL/Magnet parsing, SpeedMonitor, SpeedLimiter
 │       └── organizer.py            # Automatic category classification & directory routing
 ├── extensions/
-│   ├── chrome/                     # Manifest V3 extension for Chrome, Edge, and Brave
+│   ├── chrome/                     # Manifest V3 extension for Google Chrome & Microsoft Edge
+│   ├── brave/                      # Manifest V3 extension for Brave Browser
 │   └── firefox/                    # WebExtension for Mozilla Firefox
 └── tests/
     └── test_backend.py             # Comprehensive unit & integration test suite

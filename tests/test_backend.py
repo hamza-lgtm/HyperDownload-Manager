@@ -941,6 +941,81 @@ async def test_continuous_http_speed_stability_and_simultaneous_http_plus_bittor
         orchestrator.db.close()
 
 
+@pytest.mark.asyncio
+async def test_browser_extensions_chrome_firefox_brave_and_native_hosts(tmp_path: Path) -> None:
+    """Verify Chrome, Firefox, and Brave extensions are complete, valid, and wired into BrowserIntegrationManager."""
+    import json
+    from backend.browser.installer import BrowserIntegrationManager
+
+    project_root = Path(__file__).resolve().parent.parent
+    required_files = [
+        "manifest.json",
+        "background.js",
+        "content.js",
+        "document.js",
+        "popup.html",
+        "popup.js",
+        "icon16.png",
+        "icon48.png",
+        "icon128.png",
+    ]
+
+    for browser_name in ("chrome", "firefox", "brave"):
+        ext_dir = project_root / "extensions" / browser_name
+        assert ext_dir.is_dir(), f"Missing extension directory: {ext_dir}"
+        for fname in required_files:
+            assert (ext_dir / fname).is_file(), f"Missing {fname} in {ext_dir}"
+
+        manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+        if browser_name == "firefox":
+            assert manifest["manifest_version"] == 2
+            assert manifest["browser_specific_settings"]["gecko"]["id"] == "hyperdownload@idmclone.local"
+            assert manifest["browser_specific_settings"]["gecko"]["strict_min_version"] == "128.0"
+            assert "scripts" in manifest["background"]
+            assert "browser_action" in manifest
+        else:
+            assert manifest["manifest_version"] == 3
+            assert manifest["background"]["service_worker"] == "background.js"
+            assert "action" in manifest
+            assert "http://127.0.0.1/*" in manifest["host_permissions"]
+            if browser_name == "brave":
+                assert "Brave" in manifest["name"]
+
+        # Regression checks on extension JS files
+        content_js = (ext_dir / "content.js").read_text(encoding="utf-8")
+        background_js = (ext_dir / "background.js").read_text(encoding="utf-8")
+        popup_js = (ext_dir / "popup.js").read_text(encoding="utf-8")
+
+        assert "isExtensionEnabledForCurrentPage" not in content_js
+        assert "isMagnetInterceptionEnabled" in content_js
+        assert "HDM_DOWNLOAD_MEDIA" in background_js
+        assert ".torrent" in background_js
+        assert "typeof browser !== \"undefined\"" in background_js
+        assert "typeof browser !== \"undefined\"" in content_js
+        assert "typeof browser !== \"undefined\"" in popup_js
+
+    # Verify BrowserIntegrationManager generates Chrome, Brave, and Firefox native host manifests
+    manager = BrowserIntegrationManager(project_root=project_root, data_dir=tmp_path)
+    manifests = manager.ensure_manifests(
+        chrome_ext_id="aaaaabbbbbcccccdddddeeeeefffff00",
+        brave_ext_id="111112222233333444445555566666aa",
+    )
+    assert Path(manifests["chromium_manifest"]).exists()
+    assert Path(manifests["brave_manifest"]).exists()
+    assert Path(manifests["firefox_manifest"]).exists()
+
+    brave_manifest_data = json.loads(Path(manifests["brave_manifest"]).read_text(encoding="utf-8"))
+    assert "chrome-extension://111112222233333444445555566666aa/" in brave_manifest_data["allowed_origins"]
+    assert "chrome-extension://aaaaabbbbbcccccdddddeeeeefffff00/" in brave_manifest_data["allowed_origins"]
+
+    status = manager.get_status()
+    assert "Brave Browser" in status["supported_browsers"]
+    assert Path(status["extensions_dir"]["brave"]).name == "brave"
+    assert Path(status["extensions_dir"]["chrome_edge"]).name == "chrome"
+    assert Path(status["extensions_dir"]["firefox"]).name == "firefox"
+
+
+
 
 
 

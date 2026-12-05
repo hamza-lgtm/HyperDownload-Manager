@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Globe, CheckCircle2, FolderOpen, Terminal, Send } from "lucide-react";
+import { Globe, CheckCircle2, FolderOpen, Terminal } from "lucide-react";
 import { api } from "../services/api";
 import { BrowserIntegrationStatus } from "../types";
 import { Badge, Button, Input } from "../components/ui/primitives";
@@ -16,16 +16,17 @@ export const BrowserIntegrationPage: React.FC<BrowserIntegrationPageProps> = ({
   onNotify,
 }) => {
   const [chromeExtId, setChromeExtId] = useState("knfhpjhafhkbdidmclonehyperdl0000");
+  const [braveExtId, setBraveExtId] = useState("");
   const [registering, setRegistering] = useState(false);
 
   const handleRegister = async () => {
     setRegistering(true);
     try {
-      await api.registerBrowserHosts(chromeExtId.trim());
+      await api.registerBrowserHosts(chromeExtId.trim(), braveExtId.trim() || undefined);
       onRefresh();
       onNotify(
         "Native Messaging Registered",
-        "Chrome, Edge, and Firefox manifests registered in HKCU.",
+        "Chrome, Edge, Brave, and Firefox manifests registered in HKCU.",
         "success"
       );
     } catch (err) {
@@ -39,10 +40,10 @@ export const BrowserIntegrationPage: React.FC<BrowserIntegrationPageProps> = ({
     <div className="space-y-6">
       <div>
         <h2 className="text-lg font-bold text-white">
-          Browser Integration (Chrome, Edge & Firefox)
+          Browser Integration (Chrome, Edge, Brave & Firefox)
         </h2>
         <p className="text-xs text-slate-400">
-          Intercept downloads and capture video/audio streams directly from Google Chrome, Microsoft Edge, and Mozilla Firefox.
+          Intercept downloads and capture video/audio streams directly from Google Chrome, Microsoft Edge, Brave Browser, and Mozilla Firefox.
         </p>
       </div>
 
@@ -60,28 +61,42 @@ export const BrowserIntegrationPage: React.FC<BrowserIntegrationPageProps> = ({
           <p className="text-xs text-slate-400 leading-relaxed">
             HyperDownload Manager registers the native host{" "}
             <code className="text-sky-300 font-mono">com.hyperdownload.manager</code>{" "}
-            and exposes a localhost bridge so extensions in Chrome, Edge, and Firefox can hand off URLs, cookies, and referrers automatically.
+            and exposes a localhost bridge so extensions in Chrome, Edge, Brave, and Firefox can hand off URLs, cookies, and referrers automatically.
           </p>
 
-          <div>
-            <label className="block text-xs text-slate-300 mb-1">
-              Chromium Extension ID (for Native Messaging Origin Whitelist)
-            </label>
-            <div className="flex gap-2">
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                Chrome / Edge Extension ID (for Native Messaging Origin Whitelist)
+              </label>
               <Input
                 value={chromeExtId}
                 onChange={(e) => setChromeExtId(e.target.value)}
                 className="font-mono text-xs"
               />
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={registering}
-                onClick={handleRegister}
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                {registering ? "Registering..." : "Register Native Host"}
-              </Button>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                Brave Extension ID (optional, if different from Chrome)
+              </label>
+              <div className="flex gap-2">
+                <Input
+                  value={braveExtId}
+                  onChange={(e) => setBraveExtId(e.target.value)}
+                  placeholder="Paste unpacked ID from brave://extensions"
+                  className="font-mono text-xs"
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={registering}
+                  onClick={handleRegister}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {registering ? "Registering..." : "Register Native Host"}
+                </Button>
+              </div>
             </div>
           </div>
 
@@ -94,6 +109,12 @@ export const BrowserIntegrationPage: React.FC<BrowserIntegrationPageProps> = ({
                 Chrome/Edge Manifest:{" "}
                 <span className="text-slate-400">{browserStatus.manifests.chromium_manifest}</span>
               </div>
+              {browserStatus.manifests.brave_manifest && (
+                <div className="truncate">
+                  Brave Manifest:{" "}
+                  <span className="text-slate-400">{browserStatus.manifests.brave_manifest}</span>
+                </div>
+              )}
               <div className="truncate">
                 Firefox Manifest:{" "}
                 <span className="text-slate-400">{browserStatus.manifests.firefox_manifest}</span>
@@ -146,6 +167,42 @@ export const BrowserIntegrationPage: React.FC<BrowserIntegrationPageProps> = ({
             <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-white">
+                  Brave Browser (Manifest V3)
+                </span>
+                {browserStatus?.extensions_dir.brave && window.electronAPI && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() =>
+                      window.electronAPI?.openPath(browserStatus.extensions_dir.brave!)
+                    }
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-orange-400" />
+                    Open Brave Folder
+                  </Button>
+                )}
+              </div>
+              <ol className="list-decimal list-inside text-slate-400 space-y-1">
+                <li>
+                  Open <code className="text-slate-200">brave://extensions</code> and enable{" "}
+                  <strong>Developer mode</strong>.
+                </li>
+                <li>
+                  Click <strong>Load unpacked</strong> and select:{" "}
+                  <code className="text-sky-300 font-mono">
+                    {browserStatus?.extensions_dir.brave || "extensions/brave"}
+                  </code>
+                </li>
+                <li>
+                  Copy the generated Extension ID into the <strong>Brave Extension ID</strong> field and click{" "}
+                  <strong>Register Native Host</strong>.
+                </li>
+              </ol>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-white">
                   Mozilla Firefox (WebExtension)
                 </span>
                 {browserStatus && window.electronAPI && (
@@ -180,4 +237,3 @@ export const BrowserIntegrationPage: React.FC<BrowserIntegrationPageProps> = ({
     </div>
   );
 };
-

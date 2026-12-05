@@ -294,12 +294,18 @@ export const api = {
     return res.browser;
   },
 
-  async registerBrowserHosts(chromeExtensionId?: string): Promise<BrowserIntegrationStatus> {
+  async registerBrowserHosts(
+    chromeExtensionId?: string,
+    braveExtensionId?: string
+  ): Promise<BrowserIntegrationStatus> {
     const res = await request<{ ok: boolean; browser: BrowserIntegrationStatus }>(
       "/api/browser/register",
       {
         method: "POST",
-        body: JSON.stringify({ chrome_extension_id: chromeExtensionId }),
+        body: JSON.stringify({
+          chrome_extension_id: chromeExtensionId,
+          brave_extension_id: braveExtensionId,
+        }),
       }
     );
     return res.browser;

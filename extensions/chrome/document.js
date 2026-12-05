@@ -103,7 +103,14 @@
     window.fetch = function (input, init) {
       let reqUrl = "";
       try {
-        reqUrl = typeof input === "string" ? input : input && input.url ? input.url : "";
+        reqUrl =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+            ? input.href
+            : input && input.url
+            ? input.url
+            : "";
       } catch (_) {}
 
       const promise = origFetch.apply(this, arguments);
@@ -185,4 +192,3 @@
     inspectPagePlayerGlobals();
   }
 })();
-

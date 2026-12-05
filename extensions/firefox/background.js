@@ -1,5 +1,6 @@
 /**
- * HyperDownload Manager - Chrome & Edge Manifest V3 Service Worker (background.js)
+ * HyperDownload Manager - Cross-Browser Background Script / Service Worker (background.js)
+ * Compatible with Chrome MV3, Edge MV3, Brave MV3, and Firefox WebExtensions.
  *  - Native Messaging (com.hyperdownload.manager) + localhost HTTP bridge fallback
  *  - webRequest.onHeadersReceived MIME & stream manifest sniffing (M3U8, MPD, MP4, WEBM, etc.)
  *  - downloads.onCreated interception with domain & pattern exclusions (defexclist)
@@ -7,6 +8,9 @@
  *  - SPA navigation detection via webNavigation.onHistoryStateUpdated
  *  - On-demand yt-dlp format & quality resolution for the floating "Download this video" panel
  */
+
+const IS_FIREFOX = typeof browser !== "undefined";
+const EXT = IS_FIREFOX ? browser : chrome;
 
 const NATIVE_HOST_NAME = "com.hyperdownload.manager";
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:17650";
@@ -16,7 +20,8 @@ const INTERCEPT_EXTENSIONS = new Set([
   ".exe", ".msi", ".msix", ".dmg", ".pkg", ".deb", ".rpm", ".apk",
   ".mp4", ".mkv", ".webm", ".avi", ".mov", ".flv", ".wmv", ".m4v",
   ".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".opus",
-  ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".epub"
+  ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".epub",
+  ".torrent"
 ]);
 
 // Modeled on IDM's Aa MIME-to-extension table in background.js
@@ -45,12 +50,16 @@ const STREAM_MIME_MAP = {
 const DEFAULT_EXCLUSION_PATTERNS = [
   /\.gvt1\.com\/edgedl\/widevine-cdm\//i,
   /ciscobinary\.openh264\.org\//i,
+  /componentupdater\.brave\.com\//i,
+  /updates-cdn\.bravesoftware\.com\//i,
+  /crlsets\.brave\.com\//i,
+  /variations\.brave\.com\//i,
   /web\.whatsapp\.com\/res\/.*\.mp3/i,
   /\.gstatic\.com\/.*\/sounds\/.*\.mp3/i,
   /youtube\.com\/s\/search\/audio\//i,
   /swx\.cdn\.skype\.com\/assets\/.*\/audio\//i,
   /\.download\.windowsupdate\.com\//i,
-  /127\.0\.0\.1:17650/i
+  /127\.0\.0\.1:1765\d/i
 ];
 
 // Supported media provider URL patterns
@@ -58,7 +67,6 @@ const SUPPORTED_PROVIDER_RE =
   /^(https?:\/\/)?(www\.|m\.|music\.|player\.)?(youtube\.com\/(watch|shorts|live|embed)|youtu\.be\/|vimeo\.com\/\d+|player\.vimeo\.com\/video\/|dailymotion\.com\/video\/|twitch\.tv\/|tiktok\.com\/.*\/video\/|facebook\.com\/(watch|reel|.*\/videos\/)|instagram\.com\/(reel|p|tv)\/|x\.com\/.*\/status\/|twitter\.com\/.*\/status\/|soundcloud\.com\/|bilibili\.com\/video\/)/i;
 
 // Per-tab detected network streams and format cache
-const WORKER_BOOT_TIME = Date.now();
 const tabStreams = new Map(); // tabId -> Map<url, StreamEntry>
 const formatCache = new Map(); // url -> { timestamp, mediaInfo }
 
@@ -77,7 +85,7 @@ function isDomainExcluded(hostname, excludedDomains) {
 }
 
 async function getExtensionConfig() {
-  const cfg = await chrome.storage.local.get({
+  const cfg = await EXT.storage.local.get({
     backendUrl: DEFAULT_BACKEND_URL,
     interceptDownloads: true,
     showFloatingPanel: true,
@@ -88,8 +96,8 @@ async function getExtensionConfig() {
 
 async function getCookieHeaderForUrl(targetUrl) {
   try {
-    if (!chrome.cookies || !targetUrl.startsWith("http")) return "";
-    const cookies = await chrome.cookies.getAll({ url: targetUrl });
+    if (!EXT.cookies || !targetUrl || !targetUrl.startsWith("http")) return "";
+    const cookies = await EXT.cookies.getAll({ url: targetUrl });
     if (!cookies || cookies.length === 0) return "";
     return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
   } catch (_) {
@@ -97,9 +105,35 @@ async function getCookieHeaderForUrl(targetUrl) {
   }
 }
 
+function sendNativeMessageAsync(hostName, payload) {
+  if (IS_FIREFOX && browser.runtime && browser.runtime.sendNativeMessage) {
+    return browser.runtime.sendNativeMessage(hostName, payload);
+  }
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendNativeMessage(hostName, payload, (response) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+      } else {
+        resolve(response);
+      }
+    });
+  });
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 4000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function resolveActiveBackendBaseUrl(preferredUrl) {
+  const cleanPreferred = (preferredUrl || DEFAULT_BACKEND_URL).replace(/\/$/, "");
   const candidates = [
-    preferredUrl.replace(/\/$/, ""),
+    cleanPreferred,
     "http://127.0.0.1:17650",
     "http://127.0.0.1:17651",
     "http://127.0.0.1:17652",
@@ -110,34 +144,33 @@ async function resolveActiveBackendBaseUrl(preferredUrl) {
   const unique = Array.from(new Set(candidates));
   for (const base of unique) {
     try {
-      const resp = await fetch(`${base}/api/health`);
+      const resp = await fetchWithTimeout(`${base}/api/health`, {}, 1500);
       if (resp.ok) {
         const data = await resp.json().catch(() => ({}));
         if (data && data.service === "hyperdownload-backend") {
-          if (base !== preferredUrl) {
-            chrome.storage.local.set({ backendUrl: base });
+          if (base !== cleanPreferred) {
+            EXT.storage.local.set({ backendUrl: base }).catch(() => { });
           }
           return base;
         }
       }
     } catch (_) { }
   }
-  return preferredUrl.replace(/\/$/, "");
+  return cleanPreferred;
 }
 
 async function dispatchToDesktopApp(payload) {
   // 1. Try Native Messaging host (com.hyperdownload.manager) — 100% portless stdio + ipc_bus
   try {
-    const nativeReply = await new Promise((resolve, reject) => {
-      chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, payload, (response) => {
-        if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-        } else {
-          resolve(response);
-        }
-      });
-    });
+    const nativeReply = await sendNativeMessageAsync(NATIVE_HOST_NAME, payload);
     if (nativeReply && nativeReply.ok) {
+      return nativeReply;
+    }
+    if (
+      nativeReply &&
+      typeof nativeReply.error === "string" &&
+      !nativeReply.error.startsWith("Backend unreachable")
+    ) {
       return nativeReply;
     }
   } catch (_) {
@@ -151,7 +184,7 @@ async function dispatchToDesktopApp(payload) {
 
   if (action === "ping") {
     try {
-      const resp = await fetch(`${baseUrl}/api/health`);
+      const resp = await fetchWithTimeout(`${baseUrl}/api/health`, {}, 3000);
       const data = await resp.json();
       return { ok: Boolean(resp.ok && data.ok), ...data };
     } catch (err) {
@@ -159,19 +192,35 @@ async function dispatchToDesktopApp(payload) {
     }
   }
 
+  if (action === "get_config") {
+    try {
+      const resp = await fetchWithTimeout(`${baseUrl}/api/browser/config`, {}, 4000);
+      return await resp.json();
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   let endpoint = `${baseUrl}/api/browser/intercept`;
+  let timeoutMs = 15000;
   if (action === "extract_media") {
     endpoint = `${baseUrl}/api/browser/extract-media`;
+    timeoutMs = 25000;
   } else if (action === "update_config") {
     endpoint = `${baseUrl}/api/browser/config`;
+    timeoutMs = 5000;
   }
 
   try {
-    const resp = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
+    const resp = await fetchWithTimeout(
+      endpoint,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      },
+      timeoutMs
+    );
     return await resp.json();
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -180,37 +229,50 @@ async function dispatchToDesktopApp(payload) {
 
 // -------------------- Setup & Context Menus --------------------
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.storage.local.get(
-    ["backendUrl", "interceptDownloads", "showFloatingPanel", "excludedDomains"],
-    (existing) => {
-      chrome.storage.local.set({
-        backendUrl: existing.backendUrl || DEFAULT_BACKEND_URL,
-        interceptDownloads:
-          existing.interceptDownloads !== undefined ? existing.interceptDownloads : true,
-        showFloatingPanel:
-          existing.showFloatingPanel !== undefined ? existing.showFloatingPanel : true,
-        excludedDomains: Array.isArray(existing.excludedDomains) ? existing.excludedDomains : []
-      });
-    }
-  );
+async function setupContextMenus() {
+  try {
+    await EXT.contextMenus.removeAll();
+  } catch (_) { }
 
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
+  try {
+    EXT.contextMenus.create({
       id: "hdm-download-link",
       title: "Download with HyperDownload Manager",
       contexts: ["link", "video", "audio", "image"]
     });
+  } catch (_) { }
 
-    chrome.contextMenus.create({
+  try {
+    EXT.contextMenus.create({
       id: "hdm-download-page-media",
       title: "Download page video with HyperDownload Manager",
       contexts: ["page", "frame"]
     });
-  });
+  } catch (_) { }
+}
+
+EXT.runtime.onInstalled.addListener(async () => {
+  try {
+    const existing = await EXT.storage.local.get([
+      "backendUrl",
+      "interceptDownloads",
+      "showFloatingPanel",
+      "excludedDomains"
+    ]);
+    await EXT.storage.local.set({
+      backendUrl: existing.backendUrl || DEFAULT_BACKEND_URL,
+      interceptDownloads:
+        existing.interceptDownloads !== undefined ? existing.interceptDownloads : true,
+      showFloatingPanel:
+        existing.showFloatingPanel !== undefined ? existing.showFloatingPanel : true,
+      excludedDomains: Array.isArray(existing.excludedDomains) ? existing.excludedDomains : []
+    });
+  } catch (_) { }
+
+  await setupContextMenus();
 });
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+EXT.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "hdm-download-link") {
     const targetUrl = info.linkUrl || info.srcUrl || info.pageUrl;
     if (!targetUrl) return;
@@ -252,7 +314,7 @@ function getHeaderValue(headers, name) {
   return found && found.value ? found.value : "";
 }
 
-chrome.webRequest.onHeadersReceived.addListener(
+EXT.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (details.tabId < 0) return;
     if (details.statusCode !== 200 && details.statusCode !== 206) return;
@@ -313,8 +375,8 @@ chrome.webRequest.onHeadersReceived.addListener(
       tabMap.delete(oldestKey);
     }
 
-    chrome.tabs
-      .sendMessage(
+    Promise.resolve(
+      EXT.tabs.sendMessage(
         details.tabId,
         {
           type: "HDM_NETWORK_STREAM",
@@ -322,7 +384,7 @@ chrome.webRequest.onHeadersReceived.addListener(
         },
         { frameId: details.frameId }
       )
-      .catch(() => { });
+    ).catch(() => { });
   },
   {
     urls: ["*://*/*"],
@@ -333,10 +395,10 @@ chrome.webRequest.onHeadersReceived.addListener(
 
 // -------------------- SPA & Tab Navigation Tracking --------------------
 
-chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
+EXT.webNavigation.onHistoryStateUpdated.addListener((details) => {
   if (details.tabId < 0) return;
-  chrome.tabs
-    .sendMessage(
+  Promise.resolve(
+    EXT.tabs.sendMessage(
       details.tabId,
       {
         type: "HDM_SPA_NAVIGATION",
@@ -344,32 +406,39 @@ chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
       },
       { frameId: details.frameId }
     )
-    .catch(() => { });
+  ).catch(() => { });
 });
 
-chrome.webNavigation.onCommitted.addListener((details) => {
+EXT.webNavigation.onCommitted.addListener((details) => {
   if (details.tabId >= 0 && details.frameId === 0) {
     tabStreams.delete(details.tabId);
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+EXT.tabs.onRemoved.addListener((tabId) => {
   tabStreams.delete(tabId);
 });
 
 // -------------------- Browser Download Interception --------------------
 
-function shouldInterceptDownloadUrl(url, mime) {
+function hasInterceptedExtension(nameOrPath) {
+  if (!nameOrPath) return false;
+  const lower = String(nameOrPath).toLowerCase();
+  for (const ext of INTERCEPT_EXTENSIONS) {
+    if (lower.endsWith(ext)) return true;
+  }
+  return false;
+}
+
+function shouldInterceptDownloadUrl(url, mime, filename) {
   try {
     if (isDefaultExcludedUrl(url)) return false;
     const parsed = new URL(url);
     if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") {
       return false;
     }
-    const pathname = parsed.pathname.toLowerCase();
-    for (const ext of INTERCEPT_EXTENSIONS) {
-      if (pathname.endsWith(ext)) return true;
-    }
+    if (hasInterceptedExtension(parsed.pathname)) return true;
+    if (filename && hasInterceptedExtension(filename)) return true;
     if (mime) {
       const m = mime.toLowerCase();
       if (
@@ -377,7 +446,8 @@ function shouldInterceptDownloadUrl(url, mime) {
         m.startsWith("application/x-rar") ||
         m.startsWith("application/x-7z") ||
         m.startsWith("application/x-msdownload") ||
-        m.startsWith("application/x-msi")
+        m.startsWith("application/x-msi") ||
+        m.startsWith("application/x-bittorrent")
       ) {
         return true;
       }
@@ -386,18 +456,21 @@ function shouldInterceptDownloadUrl(url, mime) {
   return false;
 }
 
-chrome.downloads.onCreated.addListener(async (downloadItem) => {
-  // CRITICAL: Chrome fires downloads.onCreated for historical items in chrome://downloads
+EXT.downloads.onCreated.addListener(async (downloadItem) => {
+  // CRITICAL: Chromium fires downloads.onCreated for historical items in downloads history
   // when the extension is first loaded or browser starts. Only intercept brand-new active downloads!
   if (downloadItem.state && downloadItem.state !== "in_progress") {
     return;
   }
-  const startMs = Date.parse(downloadItem.startTime || "");
+  const startMs =
+    typeof downloadItem.startTime === "number"
+      ? downloadItem.startTime
+      : Date.parse(downloadItem.startTime || "");
   if (!Number.isFinite(startMs)) {
     return;
   }
-  // Ignore any download from before the extension service worker started or older than 6 seconds
-  if (startMs < WORKER_BOOT_TIME - 1000 || Math.abs(Date.now() - startMs) > 6000) {
+  // Ignore any historical download older than 10 seconds
+  if (Math.abs(Date.now() - startMs) > 10000) {
     return;
   }
 
@@ -412,17 +485,21 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
     if (isDomainExcluded(host, cfg.excludedDomains)) return;
   } catch (_) { }
 
-  if (!shouldInterceptDownloadUrl(targetUrl, downloadItem.mime)) return;
+  const cleanFilename = downloadItem.filename
+    ? downloadItem.filename.split(/[\\/]/).pop()
+    : undefined;
+
+  if (!shouldInterceptDownloadUrl(targetUrl, downloadItem.mime, cleanFilename)) return;
 
   try {
-    await chrome.downloads.pause(downloadItem.id);
+    await EXT.downloads.pause(downloadItem.id);
   } catch (_) { }
 
   const cookies = await getCookieHeaderForUrl(targetUrl);
   const reply = await dispatchToDesktopApp({
     action: "add_download",
     url: targetUrl,
-    filename: downloadItem.filename ? downloadItem.filename.split(/[\\/]/).pop() : undefined,
+    filename: cleanFilename,
     referrer: downloadItem.referrer || "",
     user_agent: navigator.userAgent,
     cookies,
@@ -432,62 +509,68 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
 
   if (reply && reply.ok) {
     try {
-      await chrome.downloads.cancel(downloadItem.id);
-      await chrome.downloads.erase({ id: downloadItem.id });
+      await EXT.downloads.cancel(downloadItem.id);
+      await EXT.downloads.erase({ id: downloadItem.id });
     } catch (_) { }
   } else {
     try {
-      await chrome.downloads.resume(downloadItem.id);
+      await EXT.downloads.resume(downloadItem.id);
     } catch (_) { }
   }
 });
 
 // -------------------- Message Handling (Content Script & Popup) --------------------
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+function respondAsync(promise, sendResponse) {
+  if (IS_FIREFOX) {
+    return promise;
+  }
+  promise
+    .then((res) => sendResponse(res))
+    .catch((err) =>
+      sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
+    );
+  return true;
+}
+
+EXT.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
 
   if (msg.type === "HDM_PING") {
-    (async () => {
-      const reply = await dispatchToDesktopApp({ action: "ping" });
-      sendResponse(reply);
-    })();
-    return true;
+    return respondAsync(dispatchToDesktopApp({ action: "ping" }), sendResponse);
   }
 
-  if (msg.type === "HDM_DOWNLOAD") {
-    (async () => {
-      const targetUrl = msg.url || "";
+  if (msg.type === "HDM_DOWNLOAD" || msg.type === "HDM_DOWNLOAD_MEDIA") {
+    const data = msg.type === "HDM_DOWNLOAD_MEDIA" && msg.payload ? msg.payload : msg;
+    const work = (async () => {
+      const targetUrl = data.url || "";
       const cookies = await getCookieHeaderForUrl(targetUrl);
-      const reply = await dispatchToDesktopApp({
+      return await dispatchToDesktopApp({
         action: "add_download",
         url: targetUrl,
-        filename: msg.filename,
-        category: msg.category,
-        referrer: msg.referrer || (sender.tab && sender.tab.url) || "",
+        filename: data.filename,
+        category: data.category,
+        referrer: data.referrer || (sender.tab && sender.tab.url) || "",
         user_agent: navigator.userAgent,
         cookies,
-        is_media: Boolean(msg.is_media),
-        format_id: msg.format_id || (msg.is_media ? "best" : undefined),
-        prompt_user: false
+        is_media: Boolean(data.is_media),
+        format_id: data.format_id || (data.is_media ? "best" : undefined),
+        prompt_user: Boolean(data.prompt_user)
       });
-      sendResponse(reply);
     })();
-    return true;
+    return respondAsync(work, sendResponse);
   }
 
   if (msg.type === "HDM_EXTRACT_FORMATS") {
-    (async () => {
+    const work = (async () => {
       const targetUrl = (msg.url || "").trim();
       if (!targetUrl) {
-        sendResponse({ ok: false, error: "Empty URL" });
-        return;
+        return { ok: false, error: "Empty URL" };
       }
 
       const cached = formatCache.get(targetUrl);
       if (cached && Date.now() - cached.timestamp < 5 * 60 * 1000) {
-        sendResponse({ ok: true, media_info: cached.mediaInfo });
-        return;
+        return { ok: true, media_info: cached.mediaInfo };
       }
 
       const reply = await dispatchToDesktopApp({
@@ -500,40 +583,43 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           mediaInfo: reply.media_info
         });
       }
-      sendResponse(reply);
+      return reply;
     })();
-    return true;
+    return respondAsync(work, sendResponse);
   }
 
   if (msg.type === "HDM_GET_TAB_STREAMS") {
     const tabId = (sender.tab && sender.tab.id) || msg.tabId;
     const map = tabId ? tabStreams.get(tabId) : null;
     const list = map ? Array.from(map.values()) : [];
-    sendResponse({ ok: true, streams: list });
+    const result = { ok: true, streams: list };
+    if (IS_FIREFOX) {
+      return Promise.resolve(result);
+    }
+    sendResponse(result);
     return false;
   }
 
   if (msg.type === "HDM_EXCLUDE_DOMAIN") {
-    (async () => {
+    const work = (async () => {
       const domain = String(msg.domain || "").trim().toLowerCase();
       if (!domain) {
-        sendResponse({ ok: false });
-        return;
+        return { ok: false };
       }
       const cfg = await getExtensionConfig();
       const updated = Array.from(new Set([...(cfg.excludedDomains || []), domain]));
-      await chrome.storage.local.set({ excludedDomains: updated });
+      await EXT.storage.local.set({ excludedDomains: updated });
       await dispatchToDesktopApp({
         action: "update_config",
         excluded_domains: updated
       });
-      sendResponse({ ok: true, excludedDomains: updated });
+      return { ok: true, excludedDomains: updated };
     })();
-    return true;
+    return respondAsync(work, sendResponse);
   }
 
   if (msg.type === "HDM_SYNC_CONFIG") {
-    (async () => {
+    const work = (async () => {
       const cfg = await getExtensionConfig();
       await dispatchToDesktopApp({
         action: "update_config",
@@ -541,9 +627,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         show_floating_video_panel: cfg.showFloatingPanel,
         excluded_domains: cfg.excludedDomains
       });
-      sendResponse({ ok: true });
+      return { ok: true };
     })();
-    return true;
+    return respondAsync(work, sendResponse);
   }
 
   return false;

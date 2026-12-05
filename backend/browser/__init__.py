@@ -1,2 +1,2 @@
-"""Browser integration and Native Messaging Host support for Chrome, Edge, and Firefox."""
+"""Browser integration and Native Messaging Host support for Chrome, Edge, Brave, and Firefox."""
 

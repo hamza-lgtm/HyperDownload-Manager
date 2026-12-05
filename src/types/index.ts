@@ -180,15 +180,18 @@ export interface BrowserIntegrationStatus {
   manifests: {
     launcher: string;
     chromium_manifest: string;
+    brave_manifest?: string;
     firefox_manifest: string;
   };
   registered?: {
     chrome: boolean;
     edge: boolean;
+    brave?: boolean;
     firefox: boolean;
   };
   extensions_dir: {
     chrome_edge: string;
+    brave?: string;
     firefox: string;
   };
   supported_browsers?: string[];

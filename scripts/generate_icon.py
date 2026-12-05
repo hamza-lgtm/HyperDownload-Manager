@@ -225,8 +225,12 @@ def main() -> None:
     (PUBLIC_DIR / "icon.svg").write_text(SVG_CONTENT, encoding="utf-8")
     (BUILD_DIR / "icon.svg").write_text(SVG_CONTENT, encoding="utf-8")
 
-    # Save extension icons (16, 48, 128) in extensions/chrome/ and extensions/firefox/
-    for ext_dir in [ROOT_DIR / "extensions" / "chrome", ROOT_DIR / "extensions" / "firefox"]:
+    # Save extension icons (16, 48, 128) in extensions/chrome/, extensions/brave/, and extensions/firefox/
+    for ext_dir in [
+        ROOT_DIR / "extensions" / "chrome",
+        ROOT_DIR / "extensions" / "brave",
+        ROOT_DIR / "extensions" / "firefox",
+    ]:
         if ext_dir.exists():
             for s in (16, 48, 128):
                 master.resize((s, s), Image.Resampling.LANCZOS).save(

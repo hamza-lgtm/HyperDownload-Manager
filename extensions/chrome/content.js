@@ -13,6 +13,28 @@
   if (window.__hdm_content_init__) return;
   window.__hdm_content_init__ = true;
 
+  const IS_FIREFOX = typeof browser !== "undefined";
+  const EXT = IS_FIREFOX ? browser : chrome;
+
+  function sendRuntimeMessage(msg) {
+    if (IS_FIREFOX && browser.runtime && browser.runtime.sendMessage) {
+      return browser.runtime.sendMessage(msg).catch(() => null);
+    }
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(msg, (res) => {
+          if (chrome.runtime.lastError) {
+            resolve(null);
+          } else {
+            resolve(res);
+          }
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
   const SUPPORTED_PROVIDER_PAGE_RE =
     /^(https?:\/\/)?(www\.|m\.|music\.|player\.)?(youtube\.com\/(watch|shorts|live|embed)|youtu\.be\/|vimeo\.com\/\d+|player\.vimeo\.com\/video\/|dailymotion\.com\/(video|embed)\/|twitch\.tv\/|tiktok\.com\/.*\/video\/|facebook\.com\/(watch|reel|.*\/videos\/)|instagram\.com\/(reel|p|tv)\/|x\.com\/.*\/status\/|twitter\.com\/.*\/status\/|bilibili\.com\/video\/)/i;
 
@@ -29,6 +51,7 @@
   // Extension settings state
   let settings = {
     showFloatingPanel: true,
+    interceptDownloads: true,
     excludedDomains: []
   };
 
@@ -42,8 +65,7 @@
 
   // -------------------- Initialization & Settings Sync --------------------
 
-  function isCurrentSiteExcluded() {
-    if (!settings.showFloatingPanel) return true;
+  function isDomainExcluded() {
     const host = (location.hostname || "").toLowerCase();
     if (!host) return false;
     return (settings.excludedDomains || []).some((d) => {
@@ -52,30 +74,51 @@
     });
   }
 
+  function isCurrentSiteExcluded() {
+    if (!settings.showFloatingPanel) return true;
+    return isDomainExcluded();
+  }
+
+  function isMagnetInterceptionEnabled() {
+    return Boolean(settings.interceptDownloads) && !isDomainExcluded();
+  }
+
   function loadSettings() {
+    const defaults = {
+      showFloatingPanel: true,
+      interceptDownloads: true,
+      excludedDomains: []
+    };
+    const apply = (res) => {
+      if (!res) return;
+      settings.showFloatingPanel = Boolean(res.showFloatingPanel);
+      settings.interceptDownloads =
+        res.interceptDownloads !== undefined ? Boolean(res.interceptDownloads) : true;
+      settings.excludedDomains = Array.isArray(res.excludedDomains)
+        ? res.excludedDomains
+        : [];
+      syncAllPanelsVisibility();
+    };
     try {
-      chrome.storage.local.get(
-        {
-          showFloatingPanel: true,
-          excludedDomains: []
-        },
-        (res) => {
+      if (IS_FIREFOX) {
+        browser.storage.local.get(defaults).then(apply).catch(() => { });
+      } else {
+        chrome.storage.local.get(defaults, (res) => {
           if (chrome.runtime.lastError) return;
-          settings.showFloatingPanel = Boolean(res.showFloatingPanel);
-          settings.excludedDomains = Array.isArray(res.excludedDomains)
-            ? res.excludedDomains
-            : [];
-          syncAllPanelsVisibility();
-        }
-      );
+          apply(res);
+        });
+      }
     } catch (_) { }
   }
 
   try {
-    chrome.storage.onChanged.addListener((changes, area) => {
+    EXT.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;
       if (changes.showFloatingPanel !== undefined) {
         settings.showFloatingPanel = Boolean(changes.showFloatingPanel.newValue);
+      }
+      if (changes.interceptDownloads !== undefined) {
+        settings.interceptDownloads = Boolean(changes.interceptDownloads.newValue);
       }
       if (changes.excludedDomains !== undefined) {
         settings.excludedDomains = Array.isArray(changes.excludedDomains.newValue)
@@ -113,17 +156,21 @@
 
   // Listen to background service worker messages
   try {
-    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    EXT.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || typeof msg !== "object") return false;
       if (msg.type === "HDM_NETWORK_STREAM" && msg.stream) {
         registerDetectedStream(msg.stream);
       } else if (msg.type === "HDM_SPA_NAVIGATION") {
         handlePageNavigation(msg.url || location.href);
       } else if (msg.type === "HDM_GET_PAGE_MEDIA_SUMMARY") {
-        sendResponse({
+        const summary = {
           playerCount: trackedPlayers.size,
           streams: Array.from(detectedStreams.values())
-        });
+        };
+        if (IS_FIREFOX) {
+          return Promise.resolve(summary);
+        }
+        sendResponse(summary);
       }
       return false;
     });
@@ -508,7 +555,7 @@
     renderShadowDom() {
       const iconUrl = (() => {
         try {
-          return chrome.runtime.getURL("icon16.png");
+          return EXT.runtime.getURL("icon16.png");
         } catch (_) {
           return "";
         }
@@ -767,7 +814,7 @@
         e.preventDefault();
         const domain = location.hostname;
         if (!domain) return;
-        chrome.runtime.sendMessage({ type: "HDM_EXCLUDE_DOMAIN", domain }, () => {
+        sendRuntimeMessage({ type: "HDM_EXCLUDE_DOMAIN", domain }).then(() => {
           settings.excludedDomains.push(domain);
           syncAllPanelsVisibility();
         });
@@ -821,37 +868,34 @@
       // Query backend yt-dlp for authoritative format list and title
       this.loadingFormats = true;
       this.menuStatus.textContent = "Probing...";
-      try {
-        chrome.runtime.sendMessage(
-          { type: "HDM_EXTRACT_FORMATS", url: targetUrl },
-          (reply) => {
-            this.loadingFormats = false;
-            if (chrome.runtime.lastError || !reply || !reply.ok || !reply.media_info) {
-              this.menuStatus.textContent = "";
-              return;
-            }
-            this.menuStatus.textContent = reply.media_info.extractor || "";
-            this.formatsLoadedForUrl = targetUrl;
-            this.availableFormats = Array.isArray(reply.media_info.formats)
-              ? reply.media_info.formats
-              : [];
-            if (reply.media_info.title) {
-              this.extractedTitle = reply.media_info.title;
-              if (this.mediaDescriptor) {
-                this.mediaDescriptor.title = reply.media_info.title;
-              }
-            }
-            this.renderFormatItems();
+      sendRuntimeMessage({ type: "HDM_EXTRACT_FORMATS", url: targetUrl })
+        .then((reply) => {
+          this.loadingFormats = false;
+          if (!reply || !reply.ok || !reply.media_info) {
+            this.menuStatus.textContent = "";
+            return;
           }
-        );
-      } catch (_) {
-        this.loadingFormats = false;
-        this.menuStatus.textContent = "";
-      }
+          this.menuStatus.textContent = reply.media_info.extractor || "";
+          this.formatsLoadedForUrl = targetUrl;
+          this.availableFormats = Array.isArray(reply.media_info.formats)
+            ? reply.media_info.formats
+            : [];
+          if (reply.media_info.title) {
+            this.extractedTitle = reply.media_info.title;
+            if (this.mediaDescriptor) {
+              this.mediaDescriptor.title = reply.media_info.title;
+            }
+          }
+          this.renderFormatItems();
+        })
+        .catch(() => {
+          this.loadingFormats = false;
+          this.menuStatus.textContent = "";
+        });
     }
 
     renderFormatItems() {
-      this.formatList.innerHTML = "";
+      this.formatList.textContent = "";
 
       const defaultOptions = [
         {
@@ -902,13 +946,27 @@
         btn.className = "hdm-fmt-item";
         const isAudio = item.stream_type === "audio_only";
         const sizeLabel = item.filesize ? formatBytes(item.filesize) : "";
-        btn.innerHTML = `
-          <div class="hdm-fmt-left">
-            <span class="hdm-badge ${isAudio ? "audio" : ""}">${(item.ext || "mp4").toUpperCase()}</span>
-            <span>${item.resolution || item.format_id}</span>
-          </div>
-          <span class="hdm-fmt-size">${sizeLabel}</span>
-        `;
+
+        const leftDiv = document.createElement("div");
+        leftDiv.className = "hdm-fmt-left";
+
+        const badgeSpan = document.createElement("span");
+        badgeSpan.className = isAudio ? "hdm-badge audio" : "hdm-badge";
+        badgeSpan.textContent = (item.ext || "mp4").toUpperCase();
+
+        const resSpan = document.createElement("span");
+        resSpan.textContent = item.resolution || item.format_id || "";
+
+        leftDiv.appendChild(badgeSpan);
+        leftDiv.appendChild(resSpan);
+
+        const sizeSpan = document.createElement("span");
+        sizeSpan.className = "hdm-fmt-size";
+        sizeSpan.textContent = sizeLabel;
+
+        btn.appendChild(leftDiv);
+        btn.appendChild(sizeSpan);
+
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
           e.preventDefault();
@@ -945,33 +1003,30 @@
           : "";
 
       this.btnLabel.textContent = "Sending to HDM...";
-      try {
-        chrome.runtime.sendMessage(
-          {
-            type: "HDM_DOWNLOAD",
-            url: targetUrl,
-            filename: `${baseTitle}${resSuffix}.${ext}`,
-            category: isAudioOnly ? "Music" : "Videos",
-            referrer: location.href,
-            is_media: Boolean(this.mediaDescriptor.isMedia || formatId !== "best"),
-            format_id: formatId
-          },
-          (reply) => {
-            if (reply && reply.ok) {
-              this.btnLabel.textContent = "Added to HDM ✓";
-            } else {
-              this.btnLabel.textContent = "HDM Offline!";
-            }
-            setTimeout(() => {
-              if (this.btnLabel) {
-                this.btnLabel.textContent = "Download this video";
-              }
-            }, 2200);
+      sendRuntimeMessage({
+        type: "HDM_DOWNLOAD",
+        url: targetUrl,
+        filename: `${baseTitle}${resSuffix}.${ext}`,
+        category: isAudioOnly ? "Music" : "Videos",
+        referrer: location.href,
+        is_media: Boolean(this.mediaDescriptor.isMedia || formatId !== "best"),
+        format_id: formatId
+      })
+        .then((reply) => {
+          if (reply && reply.ok) {
+            this.btnLabel.textContent = "Added to HDM ✓";
+          } else {
+            this.btnLabel.textContent = "HDM Offline!";
           }
-        );
-      } catch (_) {
-        this.btnLabel.textContent = "Download this video";
-      }
+          setTimeout(() => {
+            if (this.btnLabel) {
+              this.btnLabel.textContent = "Download this video";
+            }
+          }, 2200);
+        })
+        .catch(() => {
+          this.btnLabel.textContent = "Download this video";
+        });
     }
 
     updatePosition() {
@@ -1159,6 +1214,7 @@
     window.addEventListener("resize", scheduleLayoutUpdate, { passive: true });
     document.addEventListener("fullscreenchange", scheduleLayoutUpdate);
     document.addEventListener("webkitfullscreenchange", scheduleLayoutUpdate);
+    document.addEventListener("mozfullscreenchange", scheduleLayoutUpdate);
 
     // Close open format dropdown when clicking outside & intercept magnet:? link clicks
     document.addEventListener(
@@ -1170,7 +1226,7 @@
             ctrl.formatMenu.classList.remove("open");
           }
         }
-        if (!isExtensionEnabledForCurrentPage()) return;
+        if (!isMagnetInterceptionEnabled()) return;
         const anchor =
           e.target && e.target.closest ? e.target.closest("a[href]") : null;
         if (!anchor) return;
@@ -1178,17 +1234,13 @@
         if (href.toLowerCase().startsWith("magnet:?")) {
           e.preventDefault();
           e.stopPropagation();
-          try {
-            chrome.runtime.sendMessage({
-              type: "HDM_DOWNLOAD_MEDIA",
-              payload: {
-                url: href,
-                is_media: false,
-                prompt_user: true,
-                referrer: location.href
-              }
-            });
-          } catch (_) { }
+          sendRuntimeMessage({
+            type: "HDM_DOWNLOAD",
+            url: href,
+            is_media: false,
+            prompt_user: true,
+            referrer: location.href
+          });
         }
       },
       true
