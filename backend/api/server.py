@@ -8,6 +8,13 @@ from typing import Any
 from aiohttp import web
 
 from backend.api.auth import create_cors_and_auth_middleware
+from backend.api.mobile_auth import ALL_MOBILE_SCOPES, MobileAuthManager
+from backend.api.security import (
+    RateLimiter,
+    is_path_within_roots,
+    validate_external_url,
+    validate_format_id,
+)
 from backend.api.websocket_manager import WebSocketManager
 from backend.core.orchestrator import DownloadOrchestrator
 from backend.database.db import Database
@@ -20,6 +27,37 @@ logger = get_logger("api_server")
 DB_KEY = web.AppKey("db", Database)
 ORCHESTRATOR_KEY = web.AppKey("orchestrator", DownloadOrchestrator)
 WS_MANAGER_KEY = web.AppKey("ws_manager", WebSocketManager)
+AUTH_MANAGER_KEY = web.AppKey("auth_manager", MobileAuthManager)
+
+
+def _get_auth_context(req: Any) -> dict[str, Any]:
+    """Safely extract auth context from aiohttp Request or InMemoryRequest (stdio IPC)."""
+    getter = getattr(req, "get", None)
+    if callable(getter):
+        ctx = getter("auth_context")
+        if isinstance(ctx, dict):
+            return ctx
+    return {
+        "mode": "admin",
+        "device_id": None,
+        "session_id": "admin",
+        "scopes": list(ALL_MOBILE_SCOPES),
+    }
+
+
+def _is_mobile_request(req: Any) -> bool:
+    return _get_auth_context(req).get("mode") == "mobile"
+
+
+def _allowed_download_roots(db: Database) -> list[Path]:
+    s = db.get_settings()
+    roots: list[Path] = []
+    if s.default_download_dir:
+        roots.append(Path(s.default_download_dir))
+    for cat_dir in (s.category_dirs or {}).values():
+        if cat_dir:
+            roots.append(Path(cat_dir))
+    return roots
 
 
 def create_app(
@@ -28,10 +66,14 @@ def create_app(
     data_dir: Path,
     api_token: str = "",
     stdio_ipc: bool = False,
+    cors_origins: list[str] | None = None,
+    tls_enabled: bool = False,
 ) -> web.Application:
     """Construct the aiohttp web.Application with routes, lifecycle hooks, and auth middleware."""
     ws_manager = WebSocketManager(stdio_active=stdio_ipc)
     db = Database(db_path=db_path)
+    auth_manager = MobileAuthManager(db=db, data_dir=data_dir)
+    rate_limiter = RateLimiter()
     orchestrator = DownloadOrchestrator(
         db=db,
         project_root=project_root,
@@ -39,10 +81,20 @@ def create_app(
         broadcaster=ws_manager.broadcast,
     )
 
-    app = web.Application(middlewares=[create_cors_and_auth_middleware(api_token)])
+    app = web.Application(
+        middlewares=[
+            create_cors_and_auth_middleware(
+                expected_token=api_token,
+                auth_manager=auth_manager,
+                rate_limiter=rate_limiter,
+                cors_origins=cors_origins,
+            )
+        ]
+    )
     app[DB_KEY] = db
     app[ORCHESTRATOR_KEY] = orchestrator
     app[WS_MANAGER_KEY] = ws_manager
+    app[AUTH_MANAGER_KEY] = auth_manager
 
     async def on_startup(_app: web.Application) -> None:
         await orchestrator.initialize()
@@ -75,6 +127,98 @@ def create_app(
         stats["bittorrent_available"] = has_libtorrent()
         return web.json_response({"ok": True, "stats": stats})
 
+    # -------------------- Mobile Auth & Sessions --------------------
+
+    async def create_pairing_code(req: web.Request) -> web.Response:
+        body: dict[str, Any] = await req.json() if req.can_read_body else {}
+        scopes = body.get("scopes") if isinstance(body.get("scopes"), list) else None
+        pairing = auth_manager.generate_pairing_code(scopes=scopes)
+        return web.json_response({"ok": True, "pairing": pairing}, status=201)
+
+    async def auth_pair(req: web.Request) -> web.Response:
+        body: dict[str, Any] = await req.json()
+        code = str(body.get("code") or "")
+        device_name = str(body.get("device_name") or "Mobile Device")
+        platform = str(body.get("platform") or "mobile")
+        tokens = auth_manager.pair_with_code(code=code, device_name=device_name, platform=platform)
+        return web.json_response({"ok": True, **tokens}, status=201)
+
+    async def auth_login(req: web.Request) -> web.Response:
+        body: dict[str, Any] = await req.json()
+        provided_token = str(body.get("api_token") or "")
+        device_name = str(body.get("device_name") or "Mobile Device")
+        platform = str(body.get("platform") or "mobile")
+        tokens = auth_manager.login_with_api_token(
+            provided_token=provided_token,
+            expected_token=api_token,
+            device_name=device_name,
+            platform=platform,
+        )
+        return web.json_response({"ok": True, **tokens}, status=201)
+
+    async def auth_refresh(req: web.Request) -> web.Response:
+        body: dict[str, Any] = await req.json()
+        refresh_token = str(body.get("refresh_token") or "")
+        tokens = auth_manager.refresh_tokens(refresh_token)
+        return web.json_response({"ok": True, **tokens})
+
+    async def auth_logout(req: web.Request) -> web.Response:
+        ctx = _get_auth_context(req)
+        session_id = ctx.get("session_id")
+        if session_id and session_id != "admin":
+            auth_manager.revoke_session(str(session_id))
+        return web.json_response({"ok": True})
+
+    async def auth_logout_all(_req: web.Request) -> web.Response:
+        count = auth_manager.revoke_all_sessions()
+        return web.json_response({"ok": True, "revoked_count": count})
+
+    async def auth_ws_ticket(req: web.Request) -> web.Response:
+        ctx = _get_auth_context(req)
+        ticket_data = auth_manager.issue_ws_ticket(
+            session_id=str(ctx.get("session_id") or "admin"),
+            device_id=str(ctx.get("device_id") or "admin"),
+        )
+        return web.json_response({"ok": True, **ticket_data})
+
+    async def auth_me(req: web.Request) -> web.Response:
+        ctx = _get_auth_context(req)
+        device_info = None
+        if ctx.get("mode") == "mobile" and ctx.get("session_id"):
+            sess = db.get_session(str(ctx["session_id"]))
+            if sess:
+                device_info = {
+                    "id": sess["device_id"],
+                    "name": sess["device_name"],
+                    "platform": sess["platform"],
+                    "scopes": sess["scopes"],
+                    "created_at": sess["device_created_at"],
+                    "last_seen_at": sess["last_used_at"],
+                }
+        return web.json_response(
+            {
+                "ok": True,
+                "auth": {
+                    "mode": ctx.get("mode", "admin"),
+                    "device": device_info,
+                    "session_id": ctx.get("session_id"),
+                    "scopes": ctx.get("scopes", list(ALL_MOBILE_SCOPES)),
+                    "tls_enabled": bool(tls_enabled),
+                },
+            }
+        )
+
+    async def auth_list_sessions(req: web.Request) -> web.Response:
+        ctx = _get_auth_context(req)
+        current_sid = str(ctx["session_id"]) if ctx.get("session_id") not in (None, "admin") else None
+        sessions = auth_manager.list_sessions(current_session_id=current_sid)
+        return web.json_response({"ok": True, "sessions": sessions})
+
+    async def auth_revoke_session(req: web.Request) -> web.Response:
+        session_id = req.match_info["id"]
+        revoked = auth_manager.revoke_session(session_id)
+        return web.json_response({"ok": True, "revoked": revoked})
+
     # -------------------- Downloads --------------------
 
     async def list_downloads(_req: web.Request) -> web.Response:
@@ -88,9 +232,77 @@ def create_app(
             return web.json_response({"ok": False, "error": "Download not found"}, status=404)
         return web.json_response({"ok": True, "download": item.to_dict()})
 
+    async def download_file_stream(req: web.Request) -> web.StreamResponse:
+        dl_id = req.match_info["id"]
+        item = orchestrator.get_download(dl_id)
+        if not item:
+            return web.json_response({"ok": False, "error": "Download not found"}, status=404)
+        if item.status != "completed" or not item.destination:
+            return web.json_response({"ok": False, "error": "File is not ready for download."}, status=409)
+
+        file_path = Path(item.destination)
+        allowed_roots = _allowed_download_roots(db)
+        if not is_path_within_roots(file_path, allowed_roots):
+            return web.json_response({"ok": False, "error": "Access to file path denied."}, status=403)
+        if not file_path.exists() or not file_path.is_file():
+            return web.json_response({"ok": False, "error": "File no longer exists on server."}, status=404)
+
+        file_size = file_path.stat().st_size
+        start = 0
+        end = max(0, file_size - 1)
+        status = 200
+        safe_header_name = file_path.name.replace('"', "").replace("\r", "").replace("\n", "")
+        headers: dict[str, str] = {
+            "Accept-Ranges": "bytes",
+            "Content-Type": item.mime_type or "application/octet-stream",
+            "Content-Disposition": f'attachment; filename="{safe_header_name}"',
+        }
+        if item.checksum_sha256:
+            headers["X-Checksum-SHA256"] = item.checksum_sha256
+
+        range_hdr = req.headers.get("Range", "")
+        if range_hdr.startswith("bytes=") and file_size > 0:
+            spec = range_hdr[6:].split(",", 1)[0].strip()
+            s_part, e_part = (spec.split("-", 1) + [""])[:2]
+            try:
+                start = int(s_part) if s_part else 0
+                end = int(e_part) if e_part else file_size - 1
+            except ValueError:
+                return web.json_response({"ok": False, "error": "Invalid Range header."}, status=416)
+            if start < 0 or end < start or start >= file_size:
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{file_size}"})
+            end = min(end, file_size - 1)
+            status = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+
+        content_length = 0 if file_size == 0 else (end - start + 1)
+        headers["Content-Length"] = str(content_length)
+
+        resp = web.StreamResponse(status=status, headers=headers)
+        await resp.prepare(req)
+        if content_length == 0:
+            await resp.write_eof()
+            return resp
+
+        chunk_size = 256 * 1024
+        remaining = content_length
+        with file_path.open("rb") as fh:
+            fh.seek(start)
+            while remaining > 0:
+                data = fh.read(min(chunk_size, remaining))
+                if not data:
+                    break
+                await resp.write(data)
+                remaining -= len(data)
+        await resp.write_eof()
+        return resp
+
     async def probe_url(req: web.Request) -> web.Response:
         body: dict[str, Any] = await req.json()
         url = str(body.get("url") or "").strip()
+        is_valid, reason = validate_external_url(url, allow_private_network=not _is_mobile_request(req))
+        if not is_valid:
+            return web.json_response({"ok": False, "error": reason or "Invalid URL"}, status=400)
         headers = body.get("headers") if isinstance(body.get("headers"), dict) else None
         result = await orchestrator.probe_url(url, headers=headers)
         return web.json_response({"ok": True, "probe": result})
@@ -98,21 +310,42 @@ def create_app(
     async def extract_media(req: web.Request) -> web.Response:
         body: dict[str, Any] = await req.json()
         url = str(body.get("url") or "").strip()
+        is_valid, reason = validate_external_url(url, allow_private_network=not _is_mobile_request(req))
+        if not is_valid:
+            return web.json_response({"ok": False, "error": reason or "Invalid URL"}, status=400)
         info = await orchestrator.extract_media_info(url)
         return web.json_response({"ok": True, "media": info.to_dict()})
 
     async def create_download(req: web.Request) -> web.Response:
         body: dict[str, Any] = await req.json()
+        url = str(body.get("url") or "")
+        is_mobile = _is_mobile_request(req)
+        is_valid, reason = validate_external_url(url, allow_private_network=not is_mobile)
+        if not is_valid:
+            return web.json_response({"ok": False, "error": reason or "Invalid URL"}, status=400)
+
+        format_id = body.get("format_id")
+        if format_id is not None and not validate_format_id(str(format_id)):
+            return web.json_response({"ok": False, "error": "Invalid format_id."}, status=400)
+
+        custom_dir = body.get("custom_dir")
+        if is_mobile and custom_dir:
+            if not is_path_within_roots(Path(str(custom_dir)), _allowed_download_roots(db)):
+                return web.json_response(
+                    {"ok": False, "error": "custom_dir must remain inside the configured download directory."},
+                    status=400,
+                )
+
         item = await orchestrator.add_download(
-            url=str(body.get("url") or ""),
+            url=url,
             filename=body.get("filename"),
             category=body.get("category"),
-            custom_dir=body.get("custom_dir"),
+            custom_dir=custom_dir,
             connections=body.get("connections"),
             queue_id=str(body.get("queue_id") or "main"),
             start_immediately=bool(body.get("start_immediately", True)),
             is_media=bool(body.get("is_media", False)),
-            format_id=body.get("format_id"),
+            format_id=format_id,
             headers=body.get("headers") if isinstance(body.get("headers"), dict) else None,
             checksum_sha256=body.get("checksum_sha256"),
             scheduled_at=body.get("scheduled_at"),
@@ -138,6 +371,9 @@ def create_app(
         dl_id = req.match_info["id"]
         body: dict[str, Any] = await req.json()
         new_url = str(body.get("url") or "")
+        is_valid, reason = validate_external_url(new_url, allow_private_network=not _is_mobile_request(req))
+        if not is_valid:
+            return web.json_response({"ok": False, "error": reason or "Invalid URL"}, status=400)
         headers = body.get("headers") if isinstance(body.get("headers"), dict) else None
         item = await orchestrator.refresh_expired_url(dl_id, new_url=new_url, new_headers=headers)
         return web.json_response({"ok": True, "download": item.to_dict()})
@@ -360,6 +596,17 @@ def create_app(
     app.router.add_get("/api/stats", get_stats)
     app.router.add_get("/ws", ws_manager.handle_ws)
 
+    app.router.add_post("/api/auth/pairing-code", create_pairing_code)
+    app.router.add_post("/api/auth/pair", auth_pair)
+    app.router.add_post("/api/auth/login", auth_login)
+    app.router.add_post("/api/auth/refresh", auth_refresh)
+    app.router.add_post("/api/auth/logout", auth_logout)
+    app.router.add_post("/api/auth/logout-all", auth_logout_all)
+    app.router.add_post("/api/auth/ws-ticket", auth_ws_ticket)
+    app.router.add_get("/api/auth/me", auth_me)
+    app.router.add_get("/api/auth/sessions", auth_list_sessions)
+    app.router.add_delete("/api/auth/sessions/{id}", auth_revoke_session)
+
     app.router.add_get("/api/downloads", list_downloads)
     app.router.add_post("/api/downloads", create_download)
     app.router.add_post("/api/downloads/probe", probe_url)
@@ -368,6 +615,7 @@ def create_app(
     app.router.add_post("/api/downloads/resume-all", resume_all)
     app.router.add_post("/api/downloads/clear-completed", clear_completed)
     app.router.add_get("/api/downloads/{id}", get_download)
+    app.router.add_get("/api/downloads/{id}/file", download_file_stream)
     app.router.add_post("/api/downloads/{id}/pause", pause_download)
     app.router.add_post("/api/downloads/{id}/resume", resume_download)
     app.router.add_post("/api/downloads/{id}/retry", retry_download)

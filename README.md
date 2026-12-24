@@ -171,4 +171,40 @@ downloader/
    npm run build:backend
    ```
 
+---
+
+## 5. Mobile Application (iOS & Android — React Native / Expo)
+
+The mobile companion app lives in `mobile/` and shares domain types, formatters, validators, theme tokens, API client, and WebSocket client with the desktop UI via `shared/`.
+
+### Features
+- **Full Parity**: Dashboard with 30s live bandwidth chart & KPIs, Downloads list with category/status filters & expandable live HTTP Range segment inspector, Add URL / Magnet / Checksum modal, `yt-dlp` + FFmpeg Video/Audio Extractor, Queue management & reordering, Scheduler, History (with authenticated save & OS Share Sheet + SHA-256 verification), Browser Integration sync, and Engine Settings.
+- **Security Hardening (OWASP MASVS aligned)**:
+  - Hardware-backed credential storage (`expo-secure-store`, `WHEN_UNLOCKED_THIS_DEVICE_ONLY`).
+  - Short-lived 15-minute HS256 JWT access tokens + 30-day rotating refresh tokens with **server-side reuse detection** and **client-side single-flight refresh mutex**.
+  - 30-second single-use WebSocket handshake tickets (`wss://<host>/ws?ticket=...`).
+  - Mandatory HTTPS/WSS for remote hosts (optional explicit opt-in for RFC1918 private LAN HTTP).
+  - Biometric App Lock (`expo-local-authentication`), screenshot & app-switcher privacy shield (`expo-screen-capture`), `allowBackup: false`, `usesCleartextTraffic: false`, and strict deep-link validation.
+  - Active device session viewer with one-tap remote revocation.
+
+### Running & Testing Mobile
+```bash
+cd mobile
+npm install
+npm run typecheck
+npm test
+npx expo start
+```
+
+### Enabling TLS on the Backend for Mobile Access
+```bash
+python -m backend.main --host 0.0.0.0 --port 17650 --token <admin-token> \
+  --ssl-cert /path/to/fullchain.pem --ssl-key /path/to/privkey.pem
+```
+Generate a single-use 5-minute pairing code from the desktop/admin API:
+```bash
+curl -X POST https://<host>:17650/api/auth/pairing-code -H "X-Auth-Token: <admin-token>"
+```
+
+
 

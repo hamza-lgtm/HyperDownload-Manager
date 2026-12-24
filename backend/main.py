@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import json
 import os
+import ssl
 import sys
 from pathlib import Path
 
@@ -57,6 +58,21 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Run as Chrome/Edge/Firefox Native Messaging stdio bridge.",
     )
+    parser.add_argument(
+        "--ssl-cert",
+        default=os.environ.get("HDM_SSL_CERT", ""),
+        help="Optional path to PEM TLS certificate for HTTPS/WSS mobile connections.",
+    )
+    parser.add_argument(
+        "--ssl-key",
+        default=os.environ.get("HDM_SSL_KEY", ""),
+        help="Optional path to PEM TLS private key for HTTPS/WSS mobile connections.",
+    )
+    parser.add_argument(
+        "--cors-origins",
+        default=os.environ.get("HDM_CORS_ORIGINS", ""),
+        help="Comma-separated list of allowed CORS origins.",
+    )
     return parser.parse_args()
 
 
@@ -74,12 +90,13 @@ async def _bind_http_with_fallback(
     runner: web.AppRunner,
     host: str,
     preferred_port: int,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> int:
     """Try binding preferred_port, then 17651..17660, then OS-assigned ephemeral port 0."""
     candidate_ports = [preferred_port] + [p for p in range(17650, 17661) if p != preferred_port] + [0]
     for port in candidate_ports:
         try:
-            site = web.TCPSite(runner, host=host, port=port)
+            site = web.TCPSite(runner, host=host, port=port, ssl_context=ssl_context)
             await site.start()
             # Extract actual bound port when port == 0
             server = getattr(site, "_server", None)
@@ -108,12 +125,26 @@ async def async_main(args: argparse.Namespace) -> None:
             pass
     db_path = data_dir / "hyperdownload.sqlite3"
 
+    ssl_context: ssl.SSLContext | None = None
+    cert_path = str(getattr(args, "ssl_cert", "") or "").strip()
+    key_path = str(getattr(args, "ssl_key", "") or "").strip()
+    if cert_path and key_path:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+        ssl_context = ctx
+
+    cors_raw = str(getattr(args, "cors_origins", "") or "").strip()
+    cors_origins = [o.strip() for o in cors_raw.split(",") if o.strip()] or None
+
     app = create_app(
         db_path=db_path,
         project_root=project_root,
         data_dir=data_dir,
         api_token=args.token,
         stdio_ipc=args.stdio_ipc,
+        cors_origins=cors_origins,
+        tls_enabled=ssl_context is not None,
     )
 
     runner = web.AppRunner(app, access_log=None)
@@ -121,12 +152,18 @@ async def async_main(args: argparse.Namespace) -> None:
 
     bound_port = 0
     if not args.no_http:
-        bound_port = await _bind_http_with_fallback(runner, host=args.host, preferred_port=args.port)
+        bound_port = await _bind_http_with_fallback(
+            runner,
+            host=args.host,
+            preferred_port=args.port,
+            ssl_context=ssl_context,
+        )
 
     endpoint_info = {
         "host": args.host,
         "port": bound_port,
         "stdio_ipc": bool(args.stdio_ipc),
+        "tls": ssl_context is not None,
     }
     try:
         (data_dir / "engine_endpoint.json").write_text(

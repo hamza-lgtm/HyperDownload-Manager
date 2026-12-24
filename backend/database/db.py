@@ -136,6 +136,58 @@ class Database:
                 """
             )
 
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS mobile_devices (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    scopes_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL
+                );
+                """
+            )
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS mobile_sessions (
+                    id TEXT PRIMARY KEY,
+                    device_id TEXT NOT NULL,
+                    family_id TEXT NOT NULL,
+                    refresh_token_hash TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_used_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    FOREIGN KEY (device_id) REFERENCES mobile_devices(id) ON DELETE CASCADE
+                );
+                """
+            )
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rotated_refresh_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    family_id TEXT NOT NULL,
+                    rotated_at TEXT NOT NULL
+                );
+                """
+            )
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pairing_codes (
+                    code_hash TEXT PRIMARY KEY,
+                    scopes_json TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    used_at TEXT
+                );
+                """
+            )
+
             self._conn.commit()
             self._seed_default_queues()
 
@@ -632,4 +684,277 @@ class Database:
                     for cr in cat_rows
                 ],
             }
+
+    # -------------------- Mobile Auth, Devices, Sessions & Pairing --------------------
+
+    def create_pairing_code(self, code_hash: str, scopes: list[str], expires_at: str) -> None:
+        with self._lock:
+            now = utc_now_iso()
+            self._conn.execute(
+                """
+                INSERT INTO pairing_codes (code_hash, scopes_json, expires_at, created_at, used_at)
+                VALUES (?, ?, ?, ?, NULL)
+                """,
+                (code_hash, json.dumps(scopes), expires_at, now),
+            )
+            self._conn.commit()
+
+    def consume_pairing_code(self, code_hash: str) -> dict[str, Any] | None:
+        """Atomically consume a pairing code if unused and not expired."""
+        from datetime import datetime, timezone
+
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT * FROM pairing_codes WHERE code_hash = ?", (code_hash,))
+            row = cur.fetchone()
+            if not row or row["used_at"] is not None:
+                return None
+            try:
+                exp_dt = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
+                if exp_dt <= datetime.now(tz=timezone.utc):
+                    return None
+            except Exception:
+                return None
+
+            now = utc_now_iso()
+            cur = self._conn.execute(
+                "UPDATE pairing_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL",
+                (now, code_hash),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                return None
+            try:
+                scopes = json.loads(row["scopes_json"] or "[]")
+            except Exception:
+                scopes = []
+            return {"scopes": scopes, "created_at": row["created_at"], "expires_at": row["expires_at"]}
+
+    def create_mobile_device_and_session(
+        self,
+        device_id: str,
+        device_name: str,
+        platform: str,
+        scopes: list[str],
+        session_id: str,
+        family_id: str,
+        refresh_token_hash: str,
+        expires_at: str,
+    ) -> dict[str, Any]:
+        with self._lock:
+            now = utc_now_iso()
+            scopes_json = json.dumps(scopes)
+            self._conn.execute(
+                """
+                INSERT INTO mobile_devices (id, name, platform, scopes_json, created_at, last_seen_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (device_id, device_name, platform, scopes_json, now, now),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO mobile_sessions (
+                    id, device_id, family_id, refresh_token_hash, expires_at,
+                    created_at, last_used_at, revoked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+                """,
+                (session_id, device_id, family_id, refresh_token_hash, expires_at, now, now),
+            )
+            self._conn.commit()
+            return {
+                "id": device_id,
+                "name": device_name,
+                "platform": platform,
+                "scopes": list(scopes),
+                "created_at": now,
+                "last_seen_at": now,
+            }
+
+    def get_session(self, session_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT s.*, d.name as device_name, d.platform as platform,
+                       d.scopes_json as scopes_json, d.created_at as device_created_at
+                FROM mobile_sessions s
+                JOIN mobile_devices d ON d.id = s.device_id
+                WHERE s.id = ?
+                """,
+                (session_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            return self._row_to_session(row)
+
+    def get_session_by_refresh_hash(self, token_hash: str) -> dict[str, Any] | None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT s.*, d.name as device_name, d.platform as platform,
+                       d.scopes_json as scopes_json, d.created_at as device_created_at
+                FROM mobile_sessions s
+                JOIN mobile_devices d ON d.id = s.device_id
+                WHERE s.refresh_token_hash = ?
+                """,
+                (token_hash,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            return self._row_to_session(row)
+
+    def find_rotated_refresh_token(self, token_hash: str) -> dict[str, Any] | None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT * FROM rotated_refresh_tokens WHERE token_hash = ?", (token_hash,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            return {
+                "token_hash": row["token_hash"],
+                "session_id": row["session_id"],
+                "family_id": row["family_id"],
+                "rotated_at": row["rotated_at"],
+            }
+
+    def rotate_session_refresh_token(
+        self,
+        session_id: str,
+        family_id: str,
+        old_token_hash: str,
+        new_token_hash: str,
+        new_expires_at: str,
+    ) -> bool:
+        with self._lock:
+            now = utc_now_iso()
+            cur = self._conn.execute(
+                """
+                UPDATE mobile_sessions
+                SET refresh_token_hash = ?, expires_at = ?, last_used_at = ?
+                WHERE id = ? AND refresh_token_hash = ? AND revoked_at IS NULL
+                """,
+                (new_token_hash, new_expires_at, now, session_id, old_token_hash),
+            )
+            if cur.rowcount == 0:
+                self._conn.rollback()
+                return False
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO rotated_refresh_tokens (token_hash, session_id, family_id, rotated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (old_token_hash, session_id, family_id, now),
+            )
+            self._conn.execute(
+                """
+                UPDATE mobile_devices
+                SET last_seen_at = ?
+                WHERE id = (SELECT device_id FROM mobile_sessions WHERE id = ?)
+                """,
+                (now, session_id),
+            )
+            self._conn.commit()
+            return True
+
+    def revoke_session(self, session_id: str) -> bool:
+        with self._lock:
+            now = utc_now_iso()
+            cur = self._conn.execute(
+                "UPDATE mobile_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (now, session_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def revoke_session_family(self, family_id: str) -> int:
+        with self._lock:
+            now = utc_now_iso()
+            cur = self._conn.execute(
+                "UPDATE mobile_sessions SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL",
+                (now, family_id),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    def revoke_all_mobile_sessions(self) -> int:
+        with self._lock:
+            now = utc_now_iso()
+            cur = self._conn.execute(
+                "UPDATE mobile_sessions SET revoked_at = ? WHERE revoked_at IS NULL",
+                (now,),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    def list_active_mobile_sessions(self) -> list[dict[str, Any]]:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT s.id, s.device_id, d.name as device_name, d.platform, d.scopes_json,
+                       s.created_at, s.last_used_at, s.expires_at
+                FROM mobile_sessions s
+                JOIN mobile_devices d ON d.id = s.device_id
+                WHERE s.revoked_at IS NULL
+                ORDER BY s.last_used_at DESC
+                """
+            )
+            rows = cur.fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                try:
+                    scopes = json.loads(r["scopes_json"] or "[]")
+                except Exception:
+                    scopes = []
+                out.append(
+                    {
+                        "id": r["id"],
+                        "device_id": r["device_id"],
+                        "device_name": r["device_name"],
+                        "platform": r["platform"],
+                        "scopes": scopes,
+                        "created_at": r["created_at"],
+                        "last_used_at": r["last_used_at"],
+                        "expires_at": r["expires_at"],
+                    }
+                )
+            return out
+
+    def touch_device_last_seen(self, device_id: str, session_id: str | None = None) -> None:
+        with self._lock:
+            now = utc_now_iso()
+            self._conn.execute(
+                "UPDATE mobile_devices SET last_seen_at = ? WHERE id = ?",
+                (now, device_id),
+            )
+            if session_id:
+                self._conn.execute(
+                    "UPDATE mobile_sessions SET last_used_at = ? WHERE id = ?",
+                    (now, session_id),
+                )
+            self._conn.commit()
+
+    @staticmethod
+    def _row_to_session(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            scopes = json.loads(row["scopes_json"] or "[]")
+        except Exception:
+            scopes = []
+        return {
+            "id": row["id"],
+            "device_id": row["device_id"],
+            "family_id": row["family_id"],
+            "refresh_token_hash": row["refresh_token_hash"],
+            "expires_at": row["expires_at"],
+            "created_at": row["created_at"],
+            "last_used_at": row["last_used_at"],
+            "revoked_at": row["revoked_at"],
+            "device_name": row["device_name"],
+            "platform": row["platform"],
+            "device_created_at": row["device_created_at"],
+            "scopes": scopes,
+        }
 

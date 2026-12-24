@@ -5,6 +5,7 @@ from __future__ import annotations
 import glob
 import mimetypes
 import re
+import unicodedata
 from pathlib import Path
 from typing import Mapping
 
@@ -59,9 +60,15 @@ VALID_EXT_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
 
 
 def sanitize_filename(filename: str, fallback: str = "download.bin") -> str:
-    """Strip unsafe path characters and Windows reserved names from a filename while preserving extension."""
-    cleaned = filename.strip().replace("\r", "").replace("\n", "")
+    """Strip unsafe path characters, NTFS ADS, Unicode tricks, and Windows reserved names."""
+    normalized = unicodedata.normalize("NFKC", str(filename or ""))
+    cleaned = normalized.strip().replace("\r", "").replace("\n", "").replace("\x00", "")
+    cleaned = cleaned.replace("\\", "/")
     cleaned = Path(cleaned).name
+    # Strip NTFS alternate data streams (e.g. "file.txt:stream" -> "file.txt")
+    if ":" in cleaned:
+        cleaned = cleaned.split(":", 1)[0]
+    cleaned = cleaned.strip()
     if not cleaned:
         return fallback
 
