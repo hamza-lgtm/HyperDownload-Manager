@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { Smartphone } from "lucide-react";
 import { api } from "./services/api";
 import { useDownloadsManager } from "./hooks/useDownloads";
 import { AppScreen, DownloadItem } from "./types";
@@ -15,6 +16,7 @@ import { SchedulerPage } from "./pages/SchedulerPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { BrowserIntegrationPage } from "./pages/BrowserIntegrationPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { MobileAppPreview } from "./mobile/MobileAppPreview";
 
 export const App: React.FC = () => {
   const {
@@ -35,6 +37,7 @@ export const App: React.FC = () => {
     setSettings,
   } = useDownloadsManager();
 
+  const [viewMode, setViewMode] = useState<"mobile" | "desktop">("mobile");
   const [activeScreen, setActiveScreen] = useState<AppScreen>("dashboard");
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -135,8 +138,63 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleResumeAll = async () => {
+    await api.resumeAll();
+    pushToast("Resumed All", "Queued paused downloads for execution.", "info");
+  };
+
+  const handlePauseAll = async () => {
+    await api.pauseAll();
+    pushToast("Paused All", "All active transfers paused.", "info");
+  };
+
+  const handleClearCompleted = async () => {
+    const count = await api.clearCompleted();
+    refreshAll();
+    pushToast("Cleared Completed", `Removed ${count} completed item(s).`, "info");
+  };
+
+  if (viewMode === "mobile") {
+    return (
+      <MobileAppPreview
+        downloads={downloads}
+        queues={queues}
+        schedules={schedules}
+        settings={settings}
+        stats={stats}
+        browserStatus={browserStatus}
+        speedHistory={speedHistory}
+        backendConnected={backendConnected}
+        toasts={toasts}
+        onDismissToast={dismissToast}
+        onPushToast={pushToast}
+        onRefreshAll={refreshAll}
+        onSettingsUpdated={(updated) => {
+          setSettings(updated);
+          void refreshAll();
+        }}
+        onPause={handlePause}
+        onResume={handleResume}
+        onRetry={handleRetry}
+        onDelete={handleDelete}
+        onPauseAll={() => void handlePauseAll()}
+        onResumeAll={() => void handleResumeAll()}
+        onClearCompleted={() => void handleClearCompleted()}
+        onSwitchToDesktop={() => setViewMode("desktop")}
+      />
+    );
+  }
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#090d16] text-slate-100">
+    <div className="relative flex h-screen w-screen overflow-hidden bg-[#090d16] text-slate-100">
+      <button
+        type="button"
+        onClick={() => setViewMode("mobile")}
+        className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-500 text-slate-950 font-semibold text-xs shadow-lg shadow-sky-500/25 hover:bg-sky-400 transition-colors cursor-pointer"
+      >
+        <Smartphone className="w-4 h-4" />
+        Mobile Preview
+      </button>
       <Sidebar
         activeScreen={activeScreen}
         selectedCategory={selectedCategory}

@@ -287,7 +287,41 @@ const schedules: ScheduleTask[] = [
   },
 ];
 
-const mobileSessions: MobileSessionInfo[] = [];
+const mobileSessions: MobileSessionInfo[] = [
+  {
+    id: "sess_iphone_current",
+    device_id: "dev_iphone16pro",
+    device_name: "iPhone 16 Pro",
+    platform: "ios",
+    scopes: [
+      "downloads:read",
+      "downloads:write",
+      "queues:write",
+      "schedules:write",
+      "settings:read",
+      "settings:write",
+      "files:read",
+      "browser:read",
+      "browser:write",
+      "sessions:manage",
+    ],
+    created_at: new Date(Date.now() - 1000 * 60 * 60 * 14).toISOString(),
+    last_used_at: nowIso(),
+    expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString(),
+    is_current: true,
+  },
+  {
+    id: "sess_pixel_backup",
+    device_id: "dev_pixel9",
+    device_name: "Pixel 9 Pro",
+    platform: "android",
+    scopes: ["downloads:read", "downloads:write", "queues:write", "files:read"],
+    created_at: new Date(Date.now() - 1000 * 60 * 60 * 48).toISOString(),
+    last_used_at: new Date(Date.now() - 1000 * 60 * 35).toISOString(),
+    expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 28).toISOString(),
+    is_current: false,
+  },
+];
 
 const seedCreatedAt = new Date(Date.now() - 1000 * 60 * 18).toISOString();
 const seedCompletedAt = new Date(Date.now() - 1000 * 60 * 7).toISOString();
@@ -1384,13 +1418,23 @@ app.post("/api/auth/pairing-code", (req: Request, res: Response) => {
 });
 
 app.get("/api/auth/me", (_req: Request, res: Response) => {
+  const current = mobileSessions.find((s) => s.is_current) || mobileSessions[0] || null;
   res.json({
     ok: true,
     auth: {
-      mode: "admin",
-      device: null,
-      session_id: null,
-      scopes: [
+      mode: "mobile",
+      device: current
+        ? {
+            id: current.device_id,
+            name: current.device_name,
+            platform: current.platform,
+            scopes: current.scopes,
+            created_at: current.created_at,
+            last_seen_at: current.last_used_at,
+          }
+        : null,
+      session_id: current?.id || null,
+      scopes: current?.scopes || [
         "downloads:read",
         "downloads:write",
         "queues:write",
