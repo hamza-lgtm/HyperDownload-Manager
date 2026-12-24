@@ -14,10 +14,13 @@ export async function getConnectionConfig(): Promise<ConnectionConfig> {
     cachedConfig = await window.electronAPI.getBackendConfig();
     return cachedConfig;
   }
-  const baseUrl = "http://127.0.0.1:17650";
+  const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3000";
+  const wsProtocol =
+    typeof window !== "undefined" && window.location.protocol === "https:" ? "wss:" : "ws:";
+  const host = typeof window !== "undefined" ? window.location.host : "127.0.0.1:3000";
   cachedConfig = {
-    baseUrl,
-    wsUrl: "ws://127.0.0.1:17650/ws",
+    baseUrl: origin,
+    wsUrl: `${wsProtocol}//${host}/ws`,
     token: "",
   };
   return cachedConfig;

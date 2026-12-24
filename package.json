@@ -6,24 +6,31 @@
   "main": "dist-electron/main.js",
   "private": true,
   "scripts": {
-    "dev:vite": "vite --port 5173",
+    "dev": "tsx server.ts",
+    "dev:vite": "vite --host 0.0.0.0 --port 3000",
     "build:backend": "python scripts/build_backend_exe.py",
     "build:vite": "tsc -p tsconfig.json --noEmit && vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
-    "build": "npm run build:vite && npm run build:electron",
+    "build": "npm run build:vite",
     "build:all": "npm run build:backend && npm run build",
-    "start": "npm run build && electron .",
+    "start": "node server.ts",
+    "lint": "tsc -p tsconfig.json --noEmit",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder --win",
     "dist:full": "npm run build:backend && npm run build && electron-builder --win",
     "test": "python -m pytest tests/test_backend.py -v"
   },
   "dependencies": {
+    "@types/express": "^5.0.6",
+    "@types/ws": "^8.18.2",
     "clsx": "^2.1.1",
+    "express": "^5.3.0",
     "lucide-react": "^0.460.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "tailwind-merge": "^2.5.4"
+    "tailwind-merge": "^2.5.4",
+    "tsx": "^4.23.16",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",

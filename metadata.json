@@ -1,0 +1,5 @@
+{
+  "name": "HyperDownload Manager",
+  "description": "Multi-connection download manager with segmented HTTP acceleration, media stream extraction, queue scheduling, and real-time throughput monitoring.",
+  "requestFramePermissions": []
+}
