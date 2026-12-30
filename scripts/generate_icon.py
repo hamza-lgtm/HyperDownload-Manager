@@ -372,6 +372,55 @@ def _generate_stdlib_fallback() -> None:
     (BUILD_DIR / "trayTemplate@2x.png").write_bytes(_render_monochrome_tray_png_stdlib(36))
 
 
+MACOS_ENTITLEMENTS_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.network.client</key>
+    <true/>
+    <key>com.apple.security.network.server</key>
+    <true/>
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+    <key>com.apple.security.files.downloads.read-write</key>
+    <true/>
+  </dict>
+</plist>
+"""
+
+MACOS_ENTITLEMENTS_INHERIT_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.inherit</key>
+    <true/>
+  </dict>
+</plist>
+"""
+
+
+def ensure_macos_entitlements() -> None:
+    """Ensure macOS Hardened Runtime entitlements plists exist for electron-builder."""
+    main_plist = BUILD_DIR / "entitlements.mac.plist"
+    inherit_plist = BUILD_DIR / "entitlements.mac.inherit.plist"
+    if not main_plist.exists():
+        main_plist.write_text(MACOS_ENTITLEMENTS_PLIST, encoding="utf-8")
+    if not inherit_plist.exists():
+        inherit_plist.write_text(MACOS_ENTITLEMENTS_INHERIT_PLIST, encoding="utf-8")
+
+
 def main() -> None:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -383,8 +432,9 @@ def main() -> None:
 
     (PUBLIC_DIR / "icon.svg").write_text(SVG_CONTENT, encoding="utf-8")
     (BUILD_DIR / "icon.svg").write_text(SVG_CONTENT, encoding="utf-8")
+    ensure_macos_entitlements()
 
-    print("Successfully generated icons (.icns, .ico, .png, .svg, trayTemplate) in build/ and public/!")
+    print("Successfully generated icons and macOS entitlements in build/ and public/!")
 
 
 if __name__ == "__main__":
