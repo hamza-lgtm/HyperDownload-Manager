@@ -148,9 +148,13 @@ class FileOrganizer:
         if Path(f"{candidate}.part").exists() or Path(f"{candidate}.ytdl").exists():
             return True
         escaped_stem = glob.escape(candidate.stem)
-        if any(candidate.parent.glob(f"{escaped_stem}.f*{candidate.suffix}*")):
+        escaped_suffix = glob.escape(candidate.suffix)
+        format_pattern = f"{escaped_stem}.f*"
+        if escaped_suffix:
+            format_pattern += f"{escaped_suffix}*"
+        if any(candidate.parent.glob(format_pattern)):
             return True
-        if any(candidate.parent.glob(f"{escaped_stem}{candidate.suffix}.*")):
+        if any(candidate.parent.glob(f"{escaped_stem}{escaped_suffix}.*")):
             return True
         return False
 
