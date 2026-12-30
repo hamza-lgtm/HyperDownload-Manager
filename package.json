@@ -8,17 +8,27 @@
   "scripts": {
     "dev": "tsx server.ts",
     "dev:vite": "vite --host 0.0.0.0 --port 3000",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "generate:icons": "python3 scripts/generate_icon.py",
     "build:backend": "python scripts/build_backend_exe.py",
+    "build:backend:mac": "python3 scripts/build_backend_exe.py",
     "build:vite": "tsc -p tsconfig.json --noEmit && vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
+    "build:desktop": "npm run build:vite && npm run build:electron",
     "build": "npm run build:vite",
-    "build:all": "npm run build:backend && npm run build",
-    "start": "node server.ts",
-    "lint": "tsc -p tsconfig.json --noEmit",
-    "pack": "npm run build && electron-builder --dir",
-    "dist": "npm run build && electron-builder --win",
-    "dist:full": "npm run build:backend && npm run build && electron-builder --win",
-    "test": "python -m pytest tests/test_backend.py -v"
+    "build:all": "npm run build:backend && npm run build:desktop",
+    "start": "NODE_ENV=production tsx server.ts",
+    "start:desktop": "npm run build:desktop && electron .",
+    "pack": "npm run build:desktop && electron-builder --dir",
+    "pack:mac": "npm run build:desktop && electron-builder --mac --dir",
+    "dist": "npm run build:desktop && electron-builder --win",
+    "dist:full": "npm run build:backend && npm run build:desktop && electron-builder --win",
+    "dist:mac": "npm run build:desktop && electron-builder --mac",
+    "dist:mac:arm64": "npm run build:desktop && electron-builder --mac --arm64",
+    "dist:mac:x64": "npm run build:desktop && electron-builder --mac --x64",
+    "dist:mac:full": "npm run generate:icons && npm run build:backend:mac && npm run dist:mac",
+    "test": "python3 -m pytest tests/test_backend.py -v",
+    "test:macos": "node tests/verify_macos_support.mjs"
   },
   "dependencies": {
     "@types/express": "^5.0.6",
@@ -82,6 +92,62 @@
         "to": "requirements.txt"
       }
     ],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "icon": "build/icon.icns",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.inherit.plist",
+      "artifactName": "HyperDownload-Manager-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "CFBundleURLTypes": [
+          {
+            "CFBundleURLName": "Magnet Link",
+            "CFBundleURLSchemes": [
+              "magnet"
+            ]
+          }
+        ],
+        "NSHighResolutionCapable": true
+      },
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "HyperDownload Manager ${version}",
+      "icon": "build/icon.icns",
+      "window": {
+        "width": 540,
+        "height": 380
+      },
+      "contents": [
+        {
+          "x": 140,
+          "y": 195
+        },
+        {
+          "x": 400,
+          "y": 195,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
     "win": {
       "icon": "build/icon.ico",
       "target": [

@@ -24,9 +24,16 @@ export const BrowserIntegrationPage: React.FC<BrowserIntegrationPageProps> = ({
     try {
       await api.registerBrowserHosts(chromeExtId.trim(), braveExtId.trim() || undefined);
       onRefresh();
+      const isMac = window.electronAPI?.platform === "darwin";
+      const isWin = window.electronAPI?.platform === "win32";
+      const locationText = isMac
+        ? "~/Library/Application Support/.../NativeMessagingHosts"
+        : isWin
+        ? "Windows Registry (HKCU)"
+        : "browser NativeMessagingHosts directories";
       onNotify(
         "Native Messaging Registered",
-        "Chrome, Edge, Brave, and Firefox manifests registered in HKCU.",
+        `Chrome, Edge, Brave, and Firefox manifests registered in ${locationText}.`,
         "success"
       );
     } catch (err) {

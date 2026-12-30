@@ -41,10 +41,6 @@ htmlcov/
 .parts/
 downloads/
 temp/
-.jwt_secret
-
-# Mobile / Expo
-.expo/
 
 # OS-specific
 Thumbs.db

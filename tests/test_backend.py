@@ -1015,6 +1015,73 @@ async def test_browser_extensions_chrome_firefox_brave_and_native_hosts(tmp_path
     assert Path(status["extensions_dir"]["firefox"]).name == "firefox"
 
 
+def test_macos_native_messaging_and_data_dir_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify macOS Native Messaging host registration, POSIX launcher script, data_dir discovery, and frozen FFmpeg lookup."""
+    import json
+    import struct
+    from backend.browser.installer import BrowserIntegrationManager
+    from backend.browser.native_host import HOST_NAME, _resolve_default_data_dir
+    from backend.media import extractor as media_extractor
+
+    project_root = Path(__file__).resolve().parent.parent
+    fake_home = tmp_path / "mac_home"
+    fake_data = fake_home / "Library" / "Application Support" / "HyperDownload Manager" / "data"
+    fake_data.mkdir(parents=True)
+
+    # 1. macOS Native Messaging registration writes manifests into ~/Library/Application Support/...
+    manager = BrowserIntegrationManager(
+        project_root=project_root,
+        data_dir=fake_data,
+        home_dir=fake_home,
+        platform="darwin",
+    )
+    reg = manager.register_native_hosts(
+        chrome_ext_id="aaaaabbbbbcccccdddddeeeeefffff00",
+        brave_ext_id="111112222233333444445555566666aa",
+    )
+    assert reg["registered"] == {"chrome": True, "edge": True, "brave": True, "firefox": True}
+    assert reg["manifests"]["launcher"].endswith(".sh")
+
+    expected_targets = [
+        fake_home / "Library" / "Application Support" / "Google" / "Chrome" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+        fake_home / "Library" / "Application Support" / "Microsoft Edge" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+        fake_home / "Library" / "Application Support" / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+        fake_home / "Library" / "Application Support" / "Mozilla" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+    ]
+    for target in expected_targets:
+        assert target.exists(), f"Missing macOS native host manifest: {target}"
+        parsed = json.loads(target.read_text(encoding="utf-8"))
+        assert parsed["name"] == HOST_NAME
+        assert parsed["path"] == reg["manifests"]["launcher"]
+
+    # 2. macOS data_dir auto-discovery in native_host.py
+    monkeypatch.delenv("IDM_DATA_DIR", raising=False)
+    discovered = _resolve_default_data_dir(platform="darwin", home_dir=fake_home)
+    assert discovered == fake_data
+
+    # 3. Frozen macOS FFmpeg discovery (binary named `ffmpeg` without .exe)
+    fake_bundle = tmp_path / "backend_engine"
+    fake_bundle.mkdir()
+    fake_exe = fake_bundle / "backend_engine"
+    fake_exe.write_bytes(b"#!/bin/sh\n")
+    fake_ffmpeg = fake_bundle / "ffmpeg"
+    fake_ffmpeg.write_bytes(b"#!/bin/sh\n")
+    monkeypatch.setattr(media_extractor, "_FFMPEG_PROBED", False)
+    monkeypatch.setattr(media_extractor, "_CACHED_FFMPEG_PATH", None)
+    monkeypatch.setattr(media_extractor.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(media_extractor.sys, "executable", str(fake_exe))
+    monkeypatch.setattr(media_extractor.sys, "platform", "darwin")
+    assert Path(media_extractor.get_ffmpeg_path() or "") == fake_ffmpeg
+
+    # 4. Generated macOS icon.icns has a valid Apple ICNS container header
+    icns_path = project_root / "build" / "icon.icns"
+    if icns_path.exists():
+        raw = icns_path.read_bytes()
+        assert raw[:4] == b"icns"
+        total_len = struct.unpack(">I", raw[4:8])[0]
+        assert total_len == len(raw)
+
+
 
 
 

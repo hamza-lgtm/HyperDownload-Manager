@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,13 +18,77 @@ DEFAULT_BRAVE_EXTENSION_ID = "knfhpjhafhkbdidmclonehyperdl0000"
 DEFAULT_FIREFOX_ADDON_ID = "hyperdownload@idmclone.local"
 
 
+def get_posix_native_host_targets(
+    platform: str,
+    home_dir: Path,
+    manifest_paths: dict[str, str],
+) -> list[tuple[str, Path, Path]]:
+    """Return (browser_key, destination_json_path, source_manifest_path) for macOS or Linux."""
+    if platform == "darwin":
+        app_support = home_dir / "Library" / "Application Support"
+        return [
+            (
+                "chrome",
+                app_support / "Google" / "Chrome" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+                Path(manifest_paths["chromium_manifest"]),
+            ),
+            (
+                "edge",
+                app_support / "Microsoft Edge" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+                Path(manifest_paths["chromium_manifest"]),
+            ),
+            (
+                "brave",
+                app_support / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+                Path(manifest_paths["brave_manifest"]),
+            ),
+            (
+                "firefox",
+                app_support / "Mozilla" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+                Path(manifest_paths["firefox_manifest"]),
+            ),
+        ]
+
+    config_dir = home_dir / ".config"
+    return [
+        (
+            "chrome",
+            config_dir / "google-chrome" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+            Path(manifest_paths["chromium_manifest"]),
+        ),
+        (
+            "edge",
+            config_dir / "microsoft-edge" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+            Path(manifest_paths["chromium_manifest"]),
+        ),
+        (
+            "brave",
+            config_dir / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+            Path(manifest_paths["brave_manifest"]),
+        ),
+        (
+            "firefox",
+            home_dir / ".mozilla" / "native-messaging-hosts" / f"{HOST_NAME}.json",
+            Path(manifest_paths["firefox_manifest"]),
+        ),
+    ]
+
+
 class BrowserIntegrationManager:
     """Manages Chrome, Edge, Brave, and Firefox extension manifests and Native Messaging host registration."""
 
-    def __init__(self, project_root: Path, data_dir: Path) -> None:
+    def __init__(
+        self,
+        project_root: Path,
+        data_dir: Path,
+        home_dir: Path | None = None,
+        platform: str | None = None,
+    ) -> None:
         self.project_root = Path(project_root)
         self.data_dir = Path(data_dir)
         self.hosts_dir = self.data_dir / "native_hosts"
+        self.home_dir = Path(home_dir) if home_dir is not None else Path.home()
+        self.platform = platform or sys.platform
 
     def ensure_manifests(
         self,
@@ -34,9 +99,10 @@ class BrowserIntegrationManager:
         """Generate the launcher script and Native Messaging JSON manifests for Chrome/Edge, Brave, and Firefox."""
         self.hosts_dir.mkdir(parents=True, exist_ok=True)
         native_host_py = (self.project_root / "backend" / "browser" / "native_host.py").resolve()
-        bundled_exe = (self.project_root / "backend_engine" / "backend_engine.exe").resolve()
+        exe_name = "backend_engine.exe" if self.platform == "win32" else "backend_engine"
+        bundled_exe = (self.project_root / "backend_engine" / exe_name).resolve()
 
-        if sys.platform == "win32":
+        if self.platform == "win32":
             launcher_path = (self.hosts_dir / "hyperdownload_native_host.bat").resolve()
             if getattr(sys, "frozen", False):
                 launcher_content = (
@@ -57,8 +123,15 @@ class BrowserIntegrationManager:
                 launcher_content = (
                     f'#!/usr/bin/env sh\nexec "{sys.executable}" --native-host --data-dir "{self.data_dir}" "$@"\n'
                 )
+            elif bundled_exe.exists():
+                launcher_content = (
+                    f'#!/usr/bin/env sh\nexec "{bundled_exe}" --native-host --data-dir "{self.data_dir}" "$@"\n'
+                )
             else:
-                launcher_content = f'#!/usr/bin/env sh\nexport IDM_DATA_DIR="{self.data_dir}"\nexec "{sys.executable}" "{native_host_py}" "$@"\n'
+                launcher_content = (
+                    f'#!/usr/bin/env sh\nexport IDM_DATA_DIR="{self.data_dir}"\n'
+                    f'exec "{sys.executable}" "{native_host_py}" "$@"\n'
+                )
             launcher_path.write_text(launcher_content, encoding="utf-8")
             launcher_path.chmod(0o755)
 
@@ -120,7 +193,7 @@ class BrowserIntegrationManager:
         firefox_addon_id: str = DEFAULT_FIREFOX_ADDON_ID,
         brave_ext_id: str | None = None,
     ) -> dict[str, Any]:
-        """Write manifests and register HKCU NativeMessagingHosts keys on Windows when permitted."""
+        """Write manifests and register NativeMessagingHosts on Windows (HKCU), macOS (Library/Application Support), and Linux."""
         paths = self.ensure_manifests(
             chrome_ext_id=chrome_ext_id,
             firefox_addon_id=firefox_addon_id,
@@ -128,7 +201,7 @@ class BrowserIntegrationManager:
         )
         registered: dict[str, bool] = {"chrome": False, "edge": False, "brave": False, "firefox": False}
 
-        if sys.platform == "win32":
+        if self.platform == "win32":
             try:
                 import winreg
 
@@ -151,6 +224,16 @@ class BrowserIntegrationManager:
                         logger.warning("Could not write registry key for %s: %s", browser, exc)
             except ImportError:
                 pass
+        else:
+            for browser, dest_manifest, src_manifest in get_posix_native_host_targets(
+                self.platform, self.home_dir, paths
+            ):
+                try:
+                    dest_manifest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_manifest, dest_manifest)
+                    registered[browser] = True
+                except OSError as exc:
+                    logger.warning("Could not write NativeMessagingHosts manifest for %s: %s", browser, exc)
 
         return {
             "host_name": HOST_NAME,
@@ -164,11 +247,19 @@ class BrowserIntegrationManager:
         }
 
     def get_status(self) -> dict[str, Any]:
-        """Return current browser integration paths and extension directories."""
+        """Return current browser integration paths, registration status, and extension directories."""
         paths = self.ensure_manifests()
+        registered: dict[str, bool] = {"chrome": False, "edge": False, "brave": False, "firefox": False}
+        if self.platform != "win32":
+            for browser, dest_manifest, _src in get_posix_native_host_targets(
+                self.platform, self.home_dir, paths
+            ):
+                registered[browser] = dest_manifest.exists()
+
         return {
             "host_name": HOST_NAME,
             "manifests": paths,
+            "registered": registered,
             "extensions_dir": {
                 "chrome_edge": str((self.project_root / "extensions" / "chrome").resolve()),
                 "brave": str((self.project_root / "extensions" / "brave").resolve()),
@@ -176,4 +267,3 @@ class BrowserIntegrationManager:
             },
             "supported_browsers": ["Google Chrome", "Microsoft Edge", "Brave Browser", "Mozilla Firefox"],
         }
-

@@ -8,8 +8,21 @@ HyperDownload Manager brings fast multi-connection HTTP downloads, video/audio s
 
 ## ⬇️ Download & Installation
 
-Pre-built standalone Windows installers are available on the **[Releases](../../releases)** page.
+Pre-built standalone **macOS** and **Windows** installers are available on the **[Releases](../../releases)** page.
 
+### macOS (Apple Silicon & Intel)
+1. Go to **[Releases](../../releases)** on this GitHub repository.
+2. Download the installer for your Mac:
+   - **Apple Silicon (M1 / M2 / M3 / M4):** `HyperDownload-Manager-1.0.0-mac-arm64.dmg` (or `.zip`)
+   - **Intel Mac (x86_64):** `HyperDownload-Manager-1.0.0-mac-x64.dmg` (or `.zip`)
+3. Open the `.dmg` and drag **HyperDownload Manager.app** into **Applications**.
+4. It bundles the standalone Python engine, FFmpeg, and libtorrent—no extra dependencies required.
+   > **First-Launch Gatekeeper Note (unsigned builds):** If macOS says the app cannot be verified, right-click **HyperDownload Manager.app** in Applications and click **Open**, or run:
+   > ```bash
+   > xattr -dr com.apple.quarantine "/Applications/HyperDownload Manager.app"
+   > ```
+
+### Windows (x64)
 1. Go to **[Releases](../../releases)** on this GitHub repository.
 2. Download the latest `HyperDownload Manager Setup 1.0.0.exe`.
 3. Run the installer. It includes all dependencies (Python engine, FFmpeg, and torrent client)—no extra setup or software required.
@@ -147,64 +160,45 @@ downloader/
 
 ## 4. Building the Standalone Application
 
+### macOS (DMG & ZIP for Apple Silicon / Intel)
+1. **Full macOS Production Build (Icons + Bundled Python Engine + React UI + Electron `.dmg`/`.zip`):**
+   ```bash
+   npm run dist:mac:full
+   ```
+   Or target a specific architecture on macOS:
+   ```bash
+   npm run generate:icons
+   TARGET_ARCH=arm64 npm run build:backend:mac
+   npm run dist:mac:arm64   # or npm run dist:mac:x64 for Intel
+   ```
+   Outputs `.dmg`, `.zip`, and `.blockmap` installers to `release/`.
+
+### Windows (NSIS Setup `.exe`)
 1. **Full Production Build (Bundled Python Engine + React UI + Electron Installer):**
    ```bash
    npm run dist:full
    ```
    This command executes:
    - `npm run build:backend`: Packages Python, `aiohttp`, `yt-dlp`, `libtorrent`, and `ffmpeg.exe` into `backend_engine/backend_engine.exe`.
-   - `npm run build`: Compiles the React/TypeScript frontend (`dist/`) and Electron main scripts (`dist-electron/`).
+   - `npm run build:desktop`: Compiles the React/TypeScript frontend (`dist/`) and Electron main scripts (`dist-electron/`).
    - `electron-builder --win`: Produces the Windows setup installer in `release/` and unpacked binaries in `release/win-unpacked/`.
 
 2. **Package Installer (When Backend is Already Built):**
    ```bash
-   npm run dist
+   npm run dist          # Windows
+   npm run dist:mac      # macOS
    ```
 
 3. **Package Unpacked Directory Only:**
    ```bash
-   npm run pack
+   npm run pack          # Current OS
+   npm run pack:mac      # macOS .app bundle
    ```
 
 4. **Rebuild Only the Backend Engine Binary:**
    ```bash
-   npm run build:backend
+   npm run build:backend       # Windows
+   npm run build:backend:mac   # macOS
    ```
-
----
-
-## 5. Mobile Application (iOS & Android — React Native / Expo)
-
-The mobile companion app lives in `mobile/` and shares domain types, formatters, validators, theme tokens, API client, and WebSocket client with the desktop UI via `shared/`.
-
-### Features
-- **Full Parity**: Dashboard with 30s live bandwidth chart & KPIs, Downloads list with category/status filters & expandable live HTTP Range segment inspector, Add URL / Magnet / Checksum modal, `yt-dlp` + FFmpeg Video/Audio Extractor, Queue management & reordering, Scheduler, History (with authenticated save & OS Share Sheet + SHA-256 verification), Browser Integration sync, and Engine Settings.
-- **Security Hardening (OWASP MASVS aligned)**:
-  - Hardware-backed credential storage (`expo-secure-store`, `WHEN_UNLOCKED_THIS_DEVICE_ONLY`).
-  - Short-lived 15-minute HS256 JWT access tokens + 30-day rotating refresh tokens with **server-side reuse detection** and **client-side single-flight refresh mutex**.
-  - 30-second single-use WebSocket handshake tickets (`wss://<host>/ws?ticket=...`).
-  - Mandatory HTTPS/WSS for remote hosts (optional explicit opt-in for RFC1918 private LAN HTTP).
-  - Biometric App Lock (`expo-local-authentication`), screenshot & app-switcher privacy shield (`expo-screen-capture`), `allowBackup: false`, `usesCleartextTraffic: false`, and strict deep-link validation.
-  - Active device session viewer with one-tap remote revocation.
-
-### Running & Testing Mobile
-```bash
-cd mobile
-npm install
-npm run typecheck
-npm test
-npx expo start
-```
-
-### Enabling TLS on the Backend for Mobile Access
-```bash
-python -m backend.main --host 0.0.0.0 --port 17650 --token <admin-token> \
-  --ssl-cert /path/to/fullchain.pem --ssl-key /path/to/privkey.pem
-```
-Generate a single-use 5-minute pairing code from the desktop/admin API:
-```bash
-curl -X POST https://<host>:17650/api/auth/pairing-code -H "X-Auth-Token: <admin-token>"
-```
-
 
 

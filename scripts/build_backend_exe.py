@@ -1,10 +1,12 @@
 """Build script to compile the Python backend engine (including aiohttp, yt-dlp, SQLite,
-and bundled FFmpeg binary) into a standalone executable directory (`backend_engine/backend_engine.exe`)
+libtorrent, and bundled FFmpeg binary) into a standalone executable directory
+(`backend_engine/backend_engine` on macOS/Linux or `backend_engine/backend_engine.exe` on Windows)
 so end-users never need Python or any third-party packages installed.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -52,10 +54,16 @@ def build_standalone_backend() -> None:
         "libtorrent",
         "--collect-data",
         "imageio_ffmpeg",
-        str(entry_script),
     ]
 
-    print(f"[build_backend_exe] Running PyInstaller with {sys.executable}...")
+    # Optional macOS target architecture flag (e.g., TARGET_ARCH=arm64, x86_64, or universal2)
+    target_arch = os.environ.get("TARGET_ARCH", "").strip()
+    if sys.platform == "darwin" and target_arch:
+        cmd.extend(["--target-arch", target_arch])
+
+    cmd.append(str(entry_script))
+
+    print(f"[build_backend_exe] Running PyInstaller ({sys.platform}) with {sys.executable}...")
     subprocess.run(cmd, check=True, cwd=str(project_root))
 
     built_folder = dist_dir / "backend_engine"
@@ -64,24 +72,26 @@ def build_standalone_backend() -> None:
 
     shutil.move(str(built_folder), str(target_dir))
 
-    # Bundle msvcp140.dll alongside backend_engine.exe and _internal/libtorrent so Windows machines
-    # without Visual C++ Redistributable installed can still load libtorrent cleanly.
+    # Copy companion native libraries for libtorrent (Windows DLLs, macOS dylibs, Linux .so)
     try:
         import libtorrent as _lt
 
         lt_dir = Path(_lt.__file__).resolve().parent
-        for dll in lt_dir.glob("*.dll"):
-            shutil.copy2(dll, target_dir / dll.name)
-            internal_dir = target_dir / "_internal"
-            if internal_dir.exists():
-                shutil.copy2(dll, internal_dir / dll.name)
-                internal_lt = internal_dir / "libtorrent"
-                if internal_lt.exists():
-                    shutil.copy2(dll, internal_lt / dll.name)
+        lib_patterns = ("*.dll",) if sys.platform == "win32" else ("*.dylib", "*.so*")
+        internal_dir = target_dir / "_internal"
+        internal_lt = internal_dir / "libtorrent"
+        for pattern in lib_patterns:
+            for lib_file in lt_dir.glob(pattern):
+                if lib_file.is_file():
+                    shutil.copy2(lib_file, target_dir / lib_file.name)
+                    if internal_dir.exists():
+                        shutil.copy2(lib_file, internal_dir / lib_file.name)
+                        if internal_lt.exists():
+                            shutil.copy2(lib_file, internal_lt / lib_file.name)
     except Exception as exc:
-        print(f"[build_backend_exe] Warning: could not copy libtorrent companion DLLs: {exc}")
+        print(f"[build_backend_exe] Warning: could not copy libtorrent companion libraries: {exc}")
 
-    # Also copy the bundled ffmpeg executable directly into backend_engine/ffmpeg.exe
+    # Copy the bundled ffmpeg executable directly into backend_engine/ffmpeg(.exe)
     try:
         import imageio_ffmpeg
 
@@ -89,15 +99,23 @@ def build_standalone_backend() -> None:
         if ffmpeg_src.exists():
             ffmpeg_dst = target_dir / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
             shutil.copy2(ffmpeg_src, ffmpeg_dst)
+            if sys.platform != "win32":
+                ffmpeg_dst.chmod(0o755)
             print(f"[build_backend_exe] Bundled FFmpeg binary -> {ffmpeg_dst}")
     except Exception as exc:
         print(f"[build_backend_exe] Warning: could not copy ffmpeg binary: {exc}")
 
+    # Verify executable exists and is runnable on POSIX
+    exe_path = target_dir / ("backend_engine.exe" if sys.platform == "win32" else "backend_engine")
+    if not exe_path.exists():
+        raise RuntimeError(f"Expected compiled backend executable missing: {exe_path}")
+    if sys.platform != "win32":
+        exe_path.chmod(0o755)
+
     shutil.rmtree(dist_dir, ignore_errors=True)
     shutil.rmtree(work_dir, ignore_errors=True)
-    print(f"[build_backend_exe] Successfully built standalone engine at: {target_dir}")
+    print(f"[build_backend_exe] Successfully built standalone engine at: {exe_path}")
 
 
 if __name__ == "__main__":
     build_standalone_backend()
-

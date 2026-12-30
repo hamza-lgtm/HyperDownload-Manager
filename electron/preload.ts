@@ -58,6 +58,8 @@ const electronAPI = {
 
   quitApp: (): Promise<void> => ipcRenderer.invoke("app:quit"),
 
+  platform: process.platform,
+
   onDeepLinkUrl: (callback: (url: string) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, url: string) => {
       if (typeof url === "string") {
@@ -67,6 +69,18 @@ const electronAPI = {
     ipcRenderer.on("deep-link-url", handler);
     return () => {
       ipcRenderer.removeListener("deep-link-url", handler);
+    };
+  },
+
+  onMenuAction: (callback: (action: string) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, action: string) => {
+      if (typeof action === "string") {
+        callback(action);
+      }
+    };
+    ipcRenderer.on("menu:action", handler);
+    return () => {
+      ipcRenderer.removeListener("menu:action", handler);
     };
   },
 };

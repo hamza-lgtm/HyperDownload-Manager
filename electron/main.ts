@@ -5,6 +5,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  MenuItemConstructorOptions,
   nativeImage,
   NativeImage,
   Notification,
@@ -15,6 +16,9 @@ import { ChildProcess, spawn } from "child_process";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+
+const IS_MAC = process.platform === "darwin";
+const IS_WIN = process.platform === "win32";
 
 const BACKEND_HOST = "127.0.0.1";
 let backendPort = Number(process.env.IDM_BACKEND_PORT || 17650);
@@ -36,10 +40,11 @@ let mainWindow: BrowserWindow | null = null;
 let appTray: Tray | null = null;
 let backendProcess: ChildProcess | null = null;
 let isQuitting = false;
-let hasShownTrayBalloon = false;
+let hasShownTrayNotice = false;
 let backendReady = false;
 let readyWaiters: Array<() => void> = [];
 let stdoutBuffer = "";
+let pendingDeepLinkUrl: string | null = null;
 const pendingIpcRequests = new Map<string, PendingIpcRequest>();
 
 function getProjectRoot(): string {
@@ -50,12 +55,14 @@ function getProjectRoot(): string {
 }
 
 function getAppIconPath(): string {
-  const iconFile = process.platform === "win32" ? "icon.ico" : "icon.png";
+  const iconFile = IS_WIN ? "icon.ico" : "icon.png";
   const candidates = [
     path.join(getProjectRoot(), "build", iconFile),
     path.join(__dirname, "..", "build", iconFile),
-    path.join(getProjectRoot(), "extensions", "chrome", "icons", "icon128.png"),
-    path.join(getProjectRoot(), "extensions", "chrome", "icons", "icon48.png"),
+    path.join(getProjectRoot(), "public", "icon.png"),
+    path.join(__dirname, "..", "public", "icon.png"),
+    path.join(getProjectRoot(), "extensions", "chrome", "icon128.png"),
+    path.join(getProjectRoot(), "extensions", "chrome", "icon48.png"),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
@@ -66,6 +73,27 @@ function getAppIconPath(): string {
 }
 
 function getTrayNativeImage(): NativeImage {
+  if (IS_MAC) {
+    const templateCandidates = [
+      path.join(getProjectRoot(), "build", "trayTemplate.png"),
+      path.join(__dirname, "..", "build", "trayTemplate.png"),
+    ];
+    for (const candidate of templateCandidates) {
+      if (fs.existsSync(candidate)) {
+        const tmpl = nativeImage.createFromPath(candidate);
+        if (!tmpl.isEmpty()) {
+          tmpl.setTemplateImage(true);
+          return tmpl;
+        }
+      }
+    }
+    const baseImg = nativeImage.createFromPath(getAppIconPath());
+    if (!baseImg.isEmpty()) {
+      const resized = baseImg.resize({ width: 18, height: 18, quality: "best" });
+      return resized;
+    }
+  }
+
   const iconPath = getAppIconPath();
   const img = nativeImage.createFromPath(iconPath);
   if (!img.isEmpty()) {
@@ -75,7 +103,6 @@ function getTrayNativeImage(): NativeImage {
     getProjectRoot(),
     "extensions",
     "chrome",
-    "icons",
     "icon48.png"
   );
   return nativeImage.createFromPath(fallbackPng);
@@ -83,14 +110,20 @@ function getTrayNativeImage(): NativeImage {
 
 function resolveBackendCommand(): { command: string; prefixArgs: string[] } {
   const rootDir = getProjectRoot();
-  const exeName =
-    process.platform === "win32" ? "backend_engine.exe" : "backend_engine";
+  const exeName = IS_WIN ? "backend_engine.exe" : "backend_engine";
   const bundledCandidates = [
     path.join(rootDir, "backend_engine", exeName),
     path.join(__dirname, "..", "backend_engine", exeName),
   ];
   for (const candidate of bundledCandidates) {
     if (fs.existsSync(candidate)) {
+      if (!IS_WIN) {
+        try {
+          fs.chmodSync(candidate, 0o755);
+        } catch {
+          // Ignore chmod errors on read-only bundle mounts
+        }
+      }
       return { command: candidate, prefixArgs: [] };
     }
   }
@@ -99,7 +132,7 @@ function resolveBackendCommand(): { command: string; prefixArgs: string[] } {
     return { command: process.env.PYTHON_EXECUTABLE, prefixArgs: ["-m", "backend.main"] };
   }
 
-  if (process.platform === "win32" && process.env.LOCALAPPDATA) {
+  if (IS_WIN && process.env.LOCALAPPDATA) {
     const pyDirs = ["Python314", "Python313", "Python312", "Python311"];
     for (const dir of pyDirs) {
       const pyExe = path.join(
@@ -115,7 +148,40 @@ function resolveBackendCommand(): { command: string; prefixArgs: string[] } {
     }
   }
 
-  return { command: "python", prefixArgs: ["-m", "backend.main"] };
+  if (IS_MAC) {
+    const macPythons = [
+      "/opt/homebrew/bin/python3",
+      "/usr/local/bin/python3",
+      "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
+      "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
+      "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3",
+      "/usr/bin/python3",
+    ];
+    for (const pyBin of macPythons) {
+      if (fs.existsSync(pyBin)) {
+        return { command: pyBin, prefixArgs: ["-m", "backend.main"] };
+      }
+    }
+    return { command: "python3", prefixArgs: ["-m", "backend.main"] };
+  }
+
+  return { command: IS_WIN ? "python" : "python3", prefixArgs: ["-m", "backend.main"] };
+}
+
+function buildBackendEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PYTHONUNBUFFERED: "1",
+    PYTHONIOENCODING: "utf-8",
+  };
+  if (IS_MAC) {
+    // GUI apps launched from Finder/Dock inherit a minimal PATH without Homebrew or /usr/local/bin
+    const extraPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+    const currentPath = env.PATH || "";
+    const merged = [...extraPaths, ...currentPath.split(":").filter(Boolean)];
+    env.PATH = Array.from(new Set(merged)).join(":");
+  }
+  return env;
 }
 
 function markBackendReady(): void {
@@ -244,11 +310,7 @@ function startPythonBackend(): void {
     ],
     {
       cwd: workingDir,
-      env: {
-        ...process.env,
-        PYTHONUNBUFFERED: "1",
-        PYTHONIOENCODING: "utf-8",
-      },
+      env: buildBackendEnv(),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     }
@@ -319,6 +381,16 @@ function waitForBackendReady(timeoutMs = 15000): Promise<void> {
   });
 }
 
+function quitApplication(): void {
+  isQuitting = true;
+  stopPythonBackend();
+  if (appTray) {
+    appTray.destroy();
+    appTray = null;
+  }
+  app.quit();
+}
+
 function showAndFocusMainWindow(): void {
   if (!mainWindow) {
     createMainWindow();
@@ -330,7 +402,180 @@ function showAndFocusMainWindow(): void {
   if (!mainWindow.isVisible()) {
     mainWindow.show();
   }
+  if (IS_MAC) {
+    app.focus({ steal: true });
+  }
   mainWindow.focus();
+}
+
+function dispatchDeepLinkUrl(url: string): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    pendingDeepLinkUrl = url;
+    return;
+  }
+  if (mainWindow.webContents.isLoading()) {
+    pendingDeepLinkUrl = url;
+    return;
+  }
+  mainWindow.webContents.send("deep-link-url", url);
+}
+
+function dispatchMenuAction(action: string): void {
+  showAndFocusMainWindow();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.once("did-finish-load", () => {
+        mainWindow?.webContents.send("menu:action", action);
+      });
+    } else {
+      mainWindow.webContents.send("menu:action", action);
+    }
+  }
+}
+
+function setupMacApplicationMenu(): void {
+  if (!IS_MAC) return;
+
+  const template: MenuItemConstructorOptions[] = [
+    {
+      label: app.name,
+      submenu: [
+        { role: "about", label: "About HyperDownload Manager" },
+        { type: "separator" },
+        {
+          label: "Preferences...",
+          accelerator: "CommandOrControl+,",
+          click: () => dispatchMenuAction("open-settings"),
+        },
+        { type: "separator" },
+        { role: "services" },
+        { type: "separator" },
+        { role: "hide", label: "Hide HyperDownload Manager" },
+        { role: "hideOthers" },
+        { role: "unhide" },
+        { type: "separator" },
+        {
+          label: "Quit HyperDownload Manager",
+          accelerator: "CommandOrControl+Q",
+          click: () => quitApplication(),
+        },
+      ],
+    },
+    {
+      label: "File",
+      submenu: [
+        {
+          label: "Add New Download...",
+          accelerator: "CommandOrControl+N",
+          click: () => dispatchMenuAction("add-url"),
+        },
+        {
+          label: "Extract Video / Audio...",
+          accelerator: "CommandOrControl+Shift+N",
+          click: () => dispatchMenuAction("extract-video"),
+        },
+        { type: "separator" },
+        { role: "close" },
+      ],
+    },
+    {
+      label: "Edit",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "pasteAndMatchStyle" },
+        { role: "delete" },
+        { role: "selectAll" },
+      ],
+    },
+    {
+      label: "Downloads",
+      submenu: [
+        {
+          label: "Resume All Downloads",
+          accelerator: "CommandOrControl+Shift+R",
+          click: () => {
+            sendStdioBackendRequest("POST", "/api/downloads/resume-all").catch(() => {});
+          },
+        },
+        {
+          label: "Pause All Downloads",
+          accelerator: "CommandOrControl+Shift+P",
+          click: () => {
+            sendStdioBackendRequest("POST", "/api/downloads/pause-all").catch(() => {});
+          },
+        },
+      ],
+    },
+    {
+      label: "View",
+      submenu: [
+        { role: "reload" },
+        { role: "forceReload" },
+        { type: "separator" },
+        { role: "resetZoom" },
+        { role: "zoomIn" },
+        { role: "zoomOut" },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+      ],
+    },
+    {
+      label: "Window",
+      submenu: [
+        { role: "minimize" },
+        { role: "zoom" },
+        { type: "separator" },
+        {
+          label: "Show HyperDownload Manager",
+          click: () => showAndFocusMainWindow(),
+        },
+        { type: "separator" },
+        { role: "front" },
+      ],
+    },
+  ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+
+  // Configure macOS Dock quick actions menu and icon
+  if (app.dock) {
+    const dockMenu = Menu.buildFromTemplate([
+      {
+        label: "Add New Download...",
+        click: () => dispatchMenuAction("add-url"),
+      },
+      {
+        label: "Extract Video / Audio...",
+        click: () => dispatchMenuAction("extract-video"),
+      },
+      { type: "separator" },
+      {
+        label: "Resume All Downloads",
+        click: () => {
+          sendStdioBackendRequest("POST", "/api/downloads/resume-all").catch(() => {});
+        },
+      },
+      {
+        label: "Pause All Downloads",
+        click: () => {
+          sendStdioBackendRequest("POST", "/api/downloads/pause-all").catch(() => {});
+        },
+      },
+    ]);
+    app.dock.setMenu(dockMenu);
+
+    if (!app.isPackaged) {
+      const dockIcon = nativeImage.createFromPath(getAppIconPath());
+      if (!dockIcon.isEmpty()) {
+        app.dock.setIcon(dockIcon);
+      }
+    }
+  }
 }
 
 function createSystemTray(): void {
@@ -350,8 +595,13 @@ function createSystemTray(): void {
     {
       label: "Add New Download...",
       click: () => {
-        showAndFocusMainWindow();
-        mainWindow?.webContents.send("deep-link-url", "");
+        dispatchMenuAction("add-url");
+      },
+    },
+    {
+      label: "Extract Video / Audio...",
+      click: () => {
+        dispatchMenuAction("extract-video");
       },
     },
     { type: "separator" },
@@ -370,27 +620,23 @@ function createSystemTray(): void {
     { type: "separator" },
     {
       label: "Quit HyperDownload Manager",
-      click: () => {
-        isQuitting = true;
-        stopPythonBackend();
-        if (appTray) {
-          appTray.destroy();
-          appTray = null;
-        }
-        app.quit();
-      },
+      click: () => quitApplication(),
     },
   ]);
 
   appTray.setContextMenu(contextMenu);
 
-  appTray.on("click", () => {
-    showAndFocusMainWindow();
-  });
+  // On macOS, clicking the menu bar icon natively opens the context menu;
+  // on Windows/Linux, single/double click restores the main window.
+  if (!IS_MAC) {
+    appTray.on("click", () => {
+      showAndFocusMainWindow();
+    });
 
-  appTray.on("double-click", () => {
-    showAndFocusMainWindow();
-  });
+    appTray.on("double-click", () => {
+      showAndFocusMainWindow();
+    });
+  }
 }
 
 function createMainWindow(): void {
@@ -402,7 +648,7 @@ function createMainWindow(): void {
     backgroundColor: "#090d16",
     title: "HyperDownload Manager",
     icon: getAppIconPath(),
-    autoHideMenuBar: true,
+    autoHideMenuBar: !IS_MAC,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       nodeIntegration: false,
@@ -410,6 +656,22 @@ function createMainWindow(): void {
       sandbox: false,
       webSecurity: true,
     },
+  });
+
+  // Security: open external http(s) links in the user's default browser instead of spawning new Electron windows
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("http://") || url.startsWith("https://")) {
+      shell.openExternal(url).catch(() => {});
+    }
+    return { action: "deny" };
+  });
+
+  mainWindow.webContents.on("did-finish-load", () => {
+    if (pendingDeepLinkUrl) {
+      const queuedUrl = pendingDeepLinkUrl;
+      pendingDeepLinkUrl = null;
+      mainWindow?.webContents.send("deep-link-url", queuedUrl);
+    }
   });
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
@@ -423,9 +685,9 @@ function createMainWindow(): void {
     if (!isQuitting) {
       event.preventDefault();
       mainWindow?.hide();
-      if (!hasShownTrayBalloon && appTray) {
-        hasShownTrayBalloon = true;
-        if (process.platform === "win32") {
+      if (!hasShownTrayNotice && appTray) {
+        hasShownTrayNotice = true;
+        if (IS_WIN) {
           try {
             appTray.displayBalloon({
               iconType: "custom",
@@ -437,6 +699,11 @@ function createMainWindow(): void {
           } catch {
             // Ignore balloon errors on unsupported shells
           }
+        } else if (IS_MAC && Notification.isSupported()) {
+          new Notification({
+            title: "HyperDownload Manager is running in the background",
+            body: "Click the Dock or menu bar icon to reopen, or press Cmd+Q to quit.",
+          }).show();
         }
       }
     }
@@ -527,7 +794,11 @@ function registerSecureIpcHandlers(): void {
       const body =
         typeof payload.body === "string" ? payload.body.slice(0, 260) : "";
       if (Notification.isSupported()) {
-        new Notification({ title, body, icon: getAppIconPath() }).show();
+        const notifOpts: Electron.NotificationConstructorOptions = { title, body };
+        if (!IS_MAC) {
+          notifOpts.icon = getAppIconPath();
+        }
+        new Notification(notifOpts).show();
         return true;
       }
       return false;
@@ -540,46 +811,39 @@ function registerSecureIpcHandlers(): void {
   });
 
   ipcMain.handle("app:quit", () => {
-    isQuitting = true;
-    stopPythonBackend();
-    if (appTray) {
-      appTray.destroy();
-      appTray = null;
-    }
-    app.quit();
+    quitApplication();
   });
 }
 
-// Enforce single instance lock (like IDM's Tonec_Internet_Download_Manager_MTX)
+// Handle macOS open-url early (can fire before app.whenReady on cold launch)
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  if (app.isReady()) {
+    showAndFocusMainWindow();
+  }
+  dispatchDeepLinkUrl(url);
+});
+
+// Enforce single instance lock
 const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
     showAndFocusMainWindow();
-    if (mainWindow) {
-      const urlArg = argv.find(
-        (arg) =>
-          arg.startsWith("http://") ||
-          arg.startsWith("https://") ||
-          arg.toLowerCase().startsWith("magnet:?")
-      );
-      if (urlArg) {
-        mainWindow.webContents.send("deep-link-url", urlArg);
-      }
-    }
-  });
-
-  app.on("open-url", (event, url) => {
-    event.preventDefault();
-    showAndFocusMainWindow();
-    if (mainWindow) {
-      mainWindow.webContents.send("deep-link-url", url);
+    const urlArg = argv.find(
+      (arg) =>
+        arg.startsWith("http://") ||
+        arg.startsWith("https://") ||
+        arg.toLowerCase().startsWith("magnet:?")
+    );
+    if (urlArg) {
+      dispatchDeepLinkUrl(urlArg);
     }
   });
 
   app.whenReady().then(async () => {
-    if (process.platform === "win32") {
+    if (IS_WIN) {
       app.setAppUserModelId("com.hyperdownload.manager");
     }
     if (app.isPackaged) {
@@ -589,6 +853,7 @@ if (!gotSingleLock) {
         // Ignore protocol registration errors
       }
     }
+    setupMacApplicationMenu();
     registerSecureIpcHandlers();
     startPythonBackend();
     await waitForBackendReady();
@@ -601,10 +866,8 @@ if (!gotSingleLock) {
         arg.startsWith("https://") ||
         arg.toLowerCase().startsWith("magnet:?")
     );
-    if (initialUrlArg && mainWindow) {
-      mainWindow.webContents.once("did-finish-load", () => {
-        mainWindow?.webContents.send("deep-link-url", initialUrlArg);
-      });
+    if (initialUrlArg) {
+      dispatchDeepLinkUrl(initialUrlArg);
     }
 
     app.on("activate", () => {
@@ -623,10 +886,10 @@ app.on("before-quit", () => {
 });
 
 app.on("window-all-closed", () => {
-  // Keep running in the System Tray unless explicitly quitting
+  // Keep running in the System Tray / macOS Menu Bar unless explicitly quitting
   if (isQuitting) {
     stopPythonBackend();
-    if (process.platform !== "darwin") {
+    if (!IS_MAC) {
       app.quit();
     }
   }

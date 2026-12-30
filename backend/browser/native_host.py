@@ -159,19 +159,51 @@ def forward_to_backend(
         return {"ok": False, "error": f"Backend unreachable: {exc}"}
 
 
+def _resolve_default_data_dir(
+    platform: str | None = None,
+    home_dir: Path | None = None,
+) -> Path | None:
+    """Resolve the default Electron userData/data directory across Windows, macOS, and Linux."""
+    env_dir = os.environ.get("IDM_DATA_DIR")
+    if env_dir:
+        return Path(env_dir)
+
+    plat = platform or sys.platform
+    home = Path(home_dir) if home_dir is not None else Path.home()
+
+    candidates: list[Path] = []
+    if plat == "win32" and os.environ.get("APPDATA"):
+        appdata = Path(os.environ["APPDATA"])
+        candidates.extend([
+            appdata / "HyperDownload Manager" / "data",
+            appdata / "hyperdownload-manager" / "data",
+        ])
+    elif plat == "darwin":
+        app_support = home / "Library" / "Application Support"
+        candidates.extend([
+            app_support / "HyperDownload Manager" / "data",
+            app_support / "hyperdownload-manager" / "data",
+        ])
+    else:
+        xdg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+        candidates.extend([
+            xdg / "HyperDownload Manager" / "data",
+            xdg / "hyperdownload-manager" / "data",
+        ])
+
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def run_native_host_loop(
     backend_url: str = "http://127.0.0.1:17650",
     data_dir: Path | None = None,
 ) -> None:
-    """Main loop when launched by Chrome, Edge, or Firefox as a Native Messaging host."""
+    """Main loop when launched by Chrome, Edge, Brave, or Firefox as a Native Messaging host."""
     if data_dir is None:
-        env_dir = os.environ.get("IDM_DATA_DIR")
-        if env_dir:
-            data_dir = Path(env_dir)
-        elif sys.platform == "win32" and os.environ.get("APPDATA"):
-            candidate = Path(os.environ["APPDATA"]) / "hyperdownload-manager" / "data"
-            if candidate.exists():
-                data_dir = candidate
+        data_dir = _resolve_default_data_dir()
 
     while True:
         msg = read_native_message()

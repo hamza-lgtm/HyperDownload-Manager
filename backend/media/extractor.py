@@ -53,30 +53,42 @@ def is_likely_media_url(url: str) -> bool:
 
 
 def get_ffmpeg_path() -> str | None:
-    """Return path to ffmpeg executable from bundled engine, system PATH, or imageio-ffmpeg."""
+    """Return path to ffmpeg executable from bundled engine, system PATH, Homebrew, or imageio-ffmpeg."""
     global _CACHED_FFMPEG_PATH, _FFMPEG_PROBED
     if _FFMPEG_PROBED and _CACHED_FFMPEG_PATH and Path(_CACHED_FFMPEG_PATH).exists():
         return _CACHED_FFMPEG_PATH
 
-    import sys
-
+    ffmpeg_names = ("ffmpeg.exe", "ffmpeg") if sys.platform == "win32" else ("ffmpeg", "ffmpeg.exe")
     resolved: str | None = None
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         meipass = Path(getattr(sys, "_MEIPASS", exe_dir))
-        for candidate in (
-            exe_dir / "ffmpeg.exe",
-            exe_dir / "_internal" / "ffmpeg.exe",
-            meipass / "ffmpeg.exe",
-        ):
-            if candidate.exists():
-                resolved = str(candidate)
+        search_dirs = (exe_dir, exe_dir / "_internal", meipass)
+        for s_dir in search_dirs:
+            for name in ffmpeg_names:
+                candidate = s_dir / name
+                if candidate.exists():
+                    if sys.platform != "win32":
+                        try:
+                            candidate.chmod(candidate.stat().st_mode | 0o111)
+                        except OSError:
+                            pass
+                    resolved = str(candidate)
+                    break
+            if resolved:
                 break
 
     if not resolved:
         sys_ffmpeg = shutil.which("ffmpeg")
         if sys_ffmpeg:
             resolved = sys_ffmpeg
+
+    if not resolved and sys.platform == "darwin":
+        for mac_candidate in (Path("/opt/homebrew/bin/ffmpeg"), Path("/usr/local/bin/ffmpeg")):
+            if mac_candidate.exists():
+                resolved = str(mac_candidate)
+                break
+
     if not resolved:
         try:
             import imageio_ffmpeg
