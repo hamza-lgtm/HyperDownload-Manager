@@ -24,7 +24,7 @@
     "dist": "npm run build:desktop && electron-builder --win",
     "dist:full": "npm run build:backend && npm run build:desktop && electron-builder --win",
     "dist:mac": "npm run build:desktop && electron-builder --mac",
-    "dist:mac:arm64": "npm run build:desktop && electron-builder --mac --arm64",
+    "dist:mac:arm64": "npm run build:desktop && electron-builder --mac dmg:arm64 zip:arm64",
     "dist:mac:x64": "npm run build:desktop && electron-builder --mac --x64",
     "dist:mac:full": "npm run generate:icons && npm run build:backend:mac && npm run dist:mac",
     "test": "python3 -m pytest tests/test_backend.py -v",

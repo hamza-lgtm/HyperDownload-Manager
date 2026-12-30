@@ -73,6 +73,14 @@ def test_file_organizer_categorization_and_collision(tmp_path: Path) -> None:
     assert sanitize_filename("CON.txt") == "_CON.txt"
 
 
+def test_extensionless_partial_file_collision(tmp_path: Path) -> None:
+    organizer = FileOrganizer(base_download_dir=tmp_path)
+    destination, _ = organizer.resolve_destination_path("download [sample]")
+    destination.with_name(f"{destination.name}.f137.part").write_bytes(b"partial")
+    next_destination, _ = organizer.resolve_destination_path("download [sample]")
+    assert next_destination.name == "download [sample] (1)"
+
+
 # -------------------- 2. Native Messaging Protocol Tests --------------------
 
 
