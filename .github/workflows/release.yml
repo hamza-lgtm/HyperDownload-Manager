@@ -130,7 +130,13 @@ jobs:
         run: npm run test:macos
 
       - name: Package macOS DMG and ZIP (${{ matrix.arch }})
-        run: npx electron-builder --mac --${{ matrix.arch }} --publish never
+        shell: bash
+        run: |
+          if [ -n "${CSC_LINK:-}" ]; then
+            npx electron-builder --mac --${{ matrix.arch }} --publish never
+          else
+            npx electron-builder --mac --${{ matrix.arch }} --publish never -c.mac.hardenedRuntime=false -c.mac.identity=-
+          fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
@@ -172,10 +178,14 @@ jobs:
               deadline = time.time() + 20
               while time.time() < deadline:
                   line = proc.stdout.readline()
+                  if not line:
+                      break
                   if line.startswith("__HDM_IPC_READY__"):
                       ready = True
                       break
-              assert ready, "Bundled macOS backend_engine did not emit IPC ready signal"
+              if not ready:
+                  stderr_out = proc.stderr.read() if proc.stderr else ""
+                  raise AssertionError(f"Bundled macOS backend_engine did not emit IPC ready signal. stderr:\n{stderr_out}")
               req = json.dumps({"id": "smoke1", "method": "GET", "path": "/api/health", "body": None})
               proc.stdin.write(f"__HDM_IPC_REQ__{req}\n")
               proc.stdin.flush()

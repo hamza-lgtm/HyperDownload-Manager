@@ -50,6 +50,8 @@ def build_standalone_backend() -> None:
         "aiohttp",
         "--collect-submodules",
         "yt_dlp",
+        "--hidden-import",
+        "libtorrent",
         "--collect-all",
         "libtorrent",
         "--collect-data",
@@ -72,12 +74,19 @@ def build_standalone_backend() -> None:
 
     shutil.move(str(built_folder), str(target_dir))
 
-    # Copy companion native libraries for libtorrent (Windows DLLs, macOS dylibs, Linux .so)
+    # Copy companion native libraries for libtorrent (Windows DLLs, macOS dylibs, Linux .so).
+    # Guard against flat site-packages layouts (e.g., conda-forge installs libtorrent.*.so directly
+    # into site-packages/) so we never copy unrelated packages' shared libraries.
     try:
         import libtorrent as _lt
 
-        lt_dir = Path(_lt.__file__).resolve().parent
-        lib_patterns = ("*.dll",) if sys.platform == "win32" else ("*.dylib", "*.so*")
+        lt_file = Path(_lt.__file__).resolve()
+        lt_dir = lt_file.parent
+        is_dedicated_pkg_dir = lt_dir.name == "libtorrent"
+        if sys.platform == "win32":
+            lib_patterns = ("*.dll",) if is_dedicated_pkg_dir else ("*libtorrent*.dll", "*torrent*.dll")
+        else:
+            lib_patterns = ("*.dylib", "*.so*") if is_dedicated_pkg_dir else ("*libtorrent*.dylib", "*libtorrent*.so*")
         internal_dir = target_dir / "_internal"
         internal_lt = internal_dir / "libtorrent"
         for pattern in lib_patterns:
