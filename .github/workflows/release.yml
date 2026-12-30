@@ -5,6 +5,12 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub Release tag to attach installers to (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+        type: string
 
 permissions:
   contents: write
@@ -22,7 +28,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'npm'
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -36,7 +41,7 @@ jobs:
           pip install -r requirements.txt pyinstaller imageio-ffmpeg pillow
 
       - name: Install Node dependencies
-        run: npm ci
+        run: npm install
 
       - name: Generate application icons
         run: python scripts/generate_icon.py
@@ -51,7 +56,7 @@ jobs:
         run: npm run build:desktop
 
       - name: Package Windows installer
-        run: npx electron-builder --win nsis
+        run: npx electron-builder --win nsis --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -70,10 +75,10 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            os: macos-14
+            os: macos-latest
             py_arch: arm64
           - arch: x64
-            os: macos-13
+            os: macos-15-intel
             py_arch: x86_64
     runs-on: ${{ matrix.os }}
 
@@ -85,30 +90,36 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'npm'
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Python 3.11 + libtorrent via conda-forge
+        uses: conda-incubator/setup-miniconda@v3
         with:
           python-version: '3.11'
-          cache: 'pip'
+          channels: conda-forge
+          channel-priority: strict
+          activate-environment: hdm-build
 
-      - name: Install Python dependencies
+      - name: Install Python dependencies (with prebuilt conda-forge libtorrent)
+        shell: bash -el {0}
         run: |
-          python3 -m pip install --upgrade pip
-          pip3 install -r requirements.txt pyinstaller imageio-ffmpeg pillow
+          conda install -y -c conda-forge libtorrent pillow
+          python -m pip install --upgrade pip
+          python -m pip install aiohttp yt-dlp imageio-ffmpeg pyinstaller pytest pytest-asyncio
 
       - name: Install Node dependencies
-        run: npm ci
+        run: npm install
 
       - name: Generate macOS & cross-platform icons (.icns, trayTemplate)
-        run: python3 scripts/generate_icon.py
+        shell: bash -el {0}
+        run: python scripts/generate_icon.py
 
       - name: Run comprehensive Python backend tests
-        run: python3 -m pytest tests/test_backend.py -v
+        shell: bash -el {0}
+        run: python -m pytest tests/test_backend.py -v
 
       - name: Build standalone macOS Python backend engine (${{ matrix.arch }})
-        run: python3 scripts/build_backend_exe.py
+        shell: bash -el {0}
+        run: python scripts/build_backend_exe.py
         env:
           TARGET_ARCH: ${{ matrix.py_arch }}
 
@@ -129,9 +140,13 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
-      - name: Verify generated macOS .app bundle and embedded backend engine launch
+      - name: Verify generated macOS .app bundle, .dmg, and embedded backend engine launch
+        shell: bash -el {0}
         run: |
           set -euo pipefail
+          ls -la release/
+          ls release/*.dmg
+          ls release/*.zip
           APP_DIR=$(find release -maxdepth 3 -name "HyperDownload Manager.app" | head -n 1)
           test -n "$APP_DIR"
           echo "Found app bundle: $APP_DIR"
@@ -142,7 +157,7 @@ jobs:
           test -f "$APP_DIR/Contents/Resources/build/trayTemplate.png"
 
           # Smoke-test the bundled Mach-O backend executable in portless stdio IPC mode
-          python3 - "$APP_DIR/Contents/Resources/backend_engine/backend_engine" <<'PY'
+          python - "$APP_DIR/Contents/Resources/backend_engine/backend_engine" <<'PY'
           import json, subprocess, sys, tempfile, time
           exe = sys.argv[1]
           with tempfile.TemporaryDirectory() as tmp:
@@ -180,6 +195,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}-artifacts
+          if-no-files-found: error
           path: |
             release/*.dmg
             release/*.zip
@@ -188,7 +204,10 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [build-windows, build-macos]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: >-
+      always() &&
+      (needs.build-windows.result == 'success' || needs.build-macos.result == 'success') &&
+      (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
     runs-on: ubuntu-latest
 
     steps:
@@ -200,11 +219,14 @@ jobs:
 
       - name: Generate SHA256SUMS.txt
         working-directory: release-artifacts
-        run: sha256sum * > SHA256SUMS.txt
+        run: |
+          ls -la
+          sha256sum * > SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
           files: release-artifacts/*
           draft: false
           prerelease: false

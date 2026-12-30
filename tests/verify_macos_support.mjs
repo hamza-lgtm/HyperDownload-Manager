@@ -102,8 +102,9 @@ test("Compiled Electron main & preload bundles exist and include macOS menu, Doc
 test("GitHub Actions release workflow builds and verifies both macOS (arm64 + x64) and Windows", () => {
   const yml = fs.readFileSync(path.join(rootDir, ".github", "workflows", "release.yml"), "utf-8");
   assert.ok(yml.includes("build-macos:"), "Missing build-macos job");
-  assert.ok(yml.includes("macos-14"), "Missing Apple Silicon macos-14 runner");
-  assert.ok(yml.includes("macos-13"), "Missing Intel macos-13 runner");
+  assert.ok(yml.includes("macos-latest"), "Missing Apple Silicon macos-latest runner");
+  assert.ok(yml.includes("macos-15-intel"), "Missing Intel macos-15-intel runner");
+  assert.ok(yml.includes("conda-forge"), "Missing conda-forge prebuilt libtorrent setup for macOS");
   assert.ok(yml.includes("electron-builder --mac"), "Missing macOS electron-builder packaging step");
   assert.ok(yml.includes("__HDM_IPC_READY__"), "Missing macOS bundled backend smoke test");
   assert.ok(yml.includes("SHA256SUMS.txt"), "Missing release checksum generation");
