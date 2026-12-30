@@ -7,10 +7,24 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional GitHub Release tag to attach installers to (e.g. v1.0.0)'
+        description: 'GitHub Release tag to attach installers to (e.g. v1.0.0)'
         required: false
         default: 'v1.0.0'
         type: string
+      targets:
+        description: 'Platforms to build (pick macos-arm64 for fastest ~3-4 min Mac build)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - macos-arm64
+          - macos-all
+          - windows
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -18,7 +32,12 @@ permissions:
 jobs:
   build-windows:
     name: Build Windows (x64)
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.targets == 'all' ||
+      inputs.targets == 'windows'
     runs-on: windows-latest
+    timeout-minutes: 25
 
     steps:
       - name: Check out repository
@@ -28,6 +47,17 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
+
+      - name: Cache npm, Electron, and electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\npm-cache
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: win-node-electron-${{ hashFiles('package.json') }}
+          restore-keys: |
+            win-node-electron-
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -41,7 +71,7 @@ jobs:
           pip install -r requirements.txt pyinstaller imageio-ffmpeg pillow
 
       - name: Install Node dependencies
-        run: npm install
+        run: npm install --prefer-offline --no-audit --no-fund
 
       - name: Generate application icons
         run: python scripts/generate_icon.py
@@ -64,23 +94,20 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-artifacts
+          if-no-files-found: error
           path: |
             release/*.exe
             release/*.blockmap
 
   build-macos:
-    name: Build macOS (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            os: macos-latest
-            py_arch: arm64
-          - arch: x64
-            os: macos-15-intel
-            py_arch: x86_64
-    runs-on: ${{ matrix.os }}
+    name: Build macOS (Apple Silicon arm64)
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.targets == 'all' ||
+      inputs.targets == 'macos-all' ||
+      inputs.targets == 'macos-arm64'
+    runs-on: macos-latest
+    timeout-minutes: 25
 
     steps:
       - name: Check out repository
@@ -91,23 +118,39 @@ jobs:
         with:
           node-version: 20
 
-      - name: Set up Python 3.11 + libtorrent via conda-forge
-        uses: conda-incubator/setup-miniconda@v3
+      - name: Cache npm, pip, Electron, and electron-builder
+        uses: actions/cache@v4
         with:
-          python-version: '3.11'
-          channels: conda-forge
-          channel-priority: strict
-          activate-environment: hdm-build
+          path: |
+            ~/.npm
+            ~/Library/Caches/pip
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: macos-arm64-caches-${{ hashFiles('package.json', 'requirements.txt') }}
+          restore-keys: |
+            macos-arm64-caches-
 
-      - name: Install Python dependencies (with prebuilt conda-forge libtorrent)
+      - name: Set up Python 3.11 + libtorrent via micromamba (conda-forge)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: hdm-build
+          create-args: >-
+            -c conda-forge
+            python=3.11
+            pip
+            libtorrent
+            pillow
+          cache-downloads: true
+          cache-environment: true
+          init-shell: bash
+
+      - name: Install Python dependencies
         shell: bash -el {0}
         run: |
-          conda install -y -c conda-forge libtorrent pillow
-          python -m pip install --upgrade pip
           python -m pip install aiohttp yt-dlp imageio-ffmpeg pyinstaller pytest pytest-asyncio
 
       - name: Install Node dependencies
-        run: npm install
+        run: npm install --prefer-offline --no-audit --no-fund
 
       - name: Generate macOS & cross-platform icons (.icns, trayTemplate)
         shell: bash -el {0}
@@ -117,11 +160,11 @@ jobs:
         shell: bash -el {0}
         run: python -m pytest tests/test_backend.py -v
 
-      - name: Build standalone macOS Python backend engine (${{ matrix.arch }})
+      - name: Build standalone macOS Python backend engine (arm64)
         shell: bash -el {0}
         run: python scripts/build_backend_exe.py
         env:
-          TARGET_ARCH: ${{ matrix.py_arch }}
+          TARGET_ARCH: arm64
 
       - name: Build frontend & Electron
         run: npm run build:desktop
@@ -129,13 +172,13 @@ jobs:
       - name: Run macOS packaging & structure verification tests
         run: npm run test:macos
 
-      - name: Package macOS DMG and ZIP (${{ matrix.arch }})
+      - name: Package macOS DMG and ZIP (arm64)
         shell: bash
         run: |
           if [ -n "${CSC_LINK:-}" ]; then
-            npx electron-builder --mac --${{ matrix.arch }} --publish never
+            npx electron-builder --mac --arm64 --publish never
           else
-            npx electron-builder --mac --${{ matrix.arch }} --publish never -c.mac.hardenedRuntime=false -c.mac.identity=-
+            npx electron-builder --mac --arm64 --publish never -c.mac.hardenedRuntime=false -c.mac.identity=-
           fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -162,7 +205,6 @@ jobs:
           test -f "$APP_DIR/Contents/Resources/build/icon.icns"
           test -f "$APP_DIR/Contents/Resources/build/trayTemplate.png"
 
-          # Smoke-test the bundled Mach-O backend executable in portless stdio IPC mode
           python - "$APP_DIR/Contents/Resources/backend_engine/backend_engine" <<'PY'
           import json, subprocess, sys, tempfile, time
           exe = sys.argv[1]
@@ -198,13 +240,166 @@ jobs:
               assert payload["data"]["bittorrent_available"] is True
               proc.stdin.close()
               proc.wait(timeout=10)
-              print("macOS bundled backend_engine smoke test passed:", payload["data"])
+              print("macOS arm64 bundled backend_engine smoke test passed:", payload["data"])
           PY
 
-      - name: Upload macOS (${{ matrix.arch }}) artifacts
+      - name: Upload macOS (arm64) artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}-artifacts
+          name: macos-arm64-artifacts
+          if-no-files-found: error
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.blockmap
+
+  build-macos-x64:
+    name: Build macOS (Intel x64)
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.targets == 'all' ||
+      inputs.targets == 'macos-all'
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Cache npm, pip, Electron, and electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/Library/Caches/pip
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: macos-x64-caches-${{ hashFiles('package.json', 'requirements.txt') }}
+          restore-keys: |
+            macos-x64-caches-
+
+      - name: Set up Python 3.11 + libtorrent via micromamba (conda-forge)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: hdm-build
+          create-args: >-
+            -c conda-forge
+            python=3.11
+            pip
+            libtorrent
+            pillow
+          cache-downloads: true
+          cache-environment: true
+          init-shell: bash
+
+      - name: Install Python dependencies
+        shell: bash -el {0}
+        run: |
+          python -m pip install aiohttp yt-dlp imageio-ffmpeg pyinstaller pytest pytest-asyncio
+
+      - name: Install Node dependencies
+        run: npm install --prefer-offline --no-audit --no-fund
+
+      - name: Generate macOS & cross-platform icons (.icns, trayTemplate)
+        shell: bash -el {0}
+        run: python scripts/generate_icon.py
+
+      - name: Run comprehensive Python backend tests
+        shell: bash -el {0}
+        run: python -m pytest tests/test_backend.py -v
+
+      - name: Build standalone macOS Python backend engine (x64)
+        shell: bash -el {0}
+        run: python scripts/build_backend_exe.py
+        env:
+          TARGET_ARCH: x86_64
+
+      - name: Build frontend & Electron
+        run: npm run build:desktop
+
+      - name: Run macOS packaging & structure verification tests
+        run: npm run test:macos
+
+      - name: Package macOS DMG and ZIP (x64)
+        shell: bash
+        run: |
+          if [ -n "${CSC_LINK:-}" ]; then
+            npx electron-builder --mac --x64 --publish never
+          else
+            npx electron-builder --mac --x64 --publish never -c.mac.hardenedRuntime=false -c.mac.identity=-
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Verify generated macOS .app bundle, .dmg, and embedded backend engine launch
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          ls -la release/
+          ls release/*.dmg
+          ls release/*.zip
+          APP_DIR=$(find release -maxdepth 3 -name "HyperDownload Manager.app" | head -n 1)
+          test -n "$APP_DIR"
+          echo "Found app bundle: $APP_DIR"
+          test -f "$APP_DIR/Contents/MacOS/HyperDownload Manager"
+          test -f "$APP_DIR/Contents/Resources/backend_engine/backend_engine"
+          test -f "$APP_DIR/Contents/Resources/backend_engine/ffmpeg"
+          test -f "$APP_DIR/Contents/Resources/build/icon.icns"
+          test -f "$APP_DIR/Contents/Resources/build/trayTemplate.png"
+
+          python - "$APP_DIR/Contents/Resources/backend_engine/backend_engine" <<'PY'
+          import json, subprocess, sys, tempfile, time
+          exe = sys.argv[1]
+          with tempfile.TemporaryDirectory() as tmp:
+              proc = subprocess.Popen(
+                  [exe, "--data-dir", tmp, "--stdio-ipc", "--no-http"],
+                  stdin=subprocess.PIPE,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.PIPE,
+                  text=True,
+              )
+              ready = False
+              deadline = time.time() + 20
+              while time.time() < deadline:
+                  line = proc.stdout.readline()
+                  if not line:
+                      break
+                  if line.startswith("__HDM_IPC_READY__"):
+                      ready = True
+                      break
+              if not ready:
+                  stderr_out = proc.stderr.read() if proc.stderr else ""
+                  raise AssertionError(f"Bundled macOS backend_engine did not emit IPC ready signal. stderr:\n{stderr_out}")
+              req = json.dumps({"id": "smoke1", "method": "GET", "path": "/api/health", "body": None})
+              proc.stdin.write(f"__HDM_IPC_REQ__{req}\n")
+              proc.stdin.flush()
+              resp_line = proc.stdout.readline()
+              assert resp_line.startswith("__HDM_IPC_RES__"), f"Unexpected IPC response: {resp_line}"
+              payload = json.loads(resp_line[len("__HDM_IPC_RES__"):])
+              assert payload["status"] == 200
+              assert payload["data"]["ok"] is True
+              assert payload["data"]["ffmpeg_available"] is True
+              assert payload["data"]["bittorrent_available"] is True
+              proc.stdin.close()
+              proc.wait(timeout=10)
+              print("macOS x64 bundled backend_engine smoke test passed:", payload["data"])
+          PY
+
+      - name: Upload macOS (x64) artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64-artifacts
           if-no-files-found: error
           path: |
             release/*.dmg
@@ -213,10 +408,10 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, build-macos-x64]
     if: >-
       always() &&
-      (needs.build-windows.result == 'success' || needs.build-macos.result == 'success') &&
+      (needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-macos-x64.result == 'success') &&
       (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
     runs-on: ubuntu-latest
 
